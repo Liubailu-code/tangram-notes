@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync,mkdirSync,readFileSync } from 'node:fs';
+import { join,resolve } from 'node:path';
+import { openDatabase,Store } from '../server/store.mjs';
+import { AssetStore } from '../server/assets.mjs';
+import { createApp } from '../server/api.mjs';
+import { createBackup,verifyBackup,restoreBackup } from '../server/backup.mjs';
+import { importSnapshot } from '../server/import-snapshot.mjs';
+mkdirSync('.tmp',{recursive:true});const root=mkdtempSync(resolve('.tmp/backup-check-'));
+const db=openDatabase(join(root,'tangram.db')),store=new Store({db}),assets=new AssetStore(root),api=createApp({db,store,rootDir:root,assets});
+const pixel='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jr9sAAAAASUVORK5CYII=';
+const id=api['POST /api/capture']({body:{saveOnly:true,items:[{kind:'text',text:'备份验证内容',group:'one'},{kind:'image',data:pixel,group:'one'}]}}).results[0].nodeId;
+store.apply({type:'material.record',id:'backup-material',nodeId:id,kind:'ocr',text:'备份提取原文',metadata:{},actor:'ai'});
+store.apply({type:'draft.record',id:'backup-draft',nodeId:id,body_md:'备份候选稿',title:'标题',base_hash:'test',actor:'ai'});
+const dir=join(root,'snapshot'),restored=join(root,'restored');
+try{
+  await createBackup(root,dir);assert.equal((await verifyBackup(dir)).ok,true);
+  store.apply({type:'node.update',id,body_md:'备份之后的修改'});
+  assert.equal((await restoreBackup(dir,restored)).ok,true);
+  const snapshot=openDatabase(join(restored,'tangram.db'));
+  assert.equal(snapshot.prepare('SELECT body_md FROM nodes WHERE id=?').get(id).body_md,'备份验证内容');
+  assert.equal(snapshot.prepare('SELECT count(*) c FROM note_materials').get().c,1);assert.equal(snapshot.prepare('SELECT count(*) c FROM note_drafts').get().c,1);snapshot.close();
+  await assert.rejects(()=>restoreBackup(dir,restored),/已存在/);
+  assert.equal(JSON.parse(readFileSync(join(dir,'manifest.json'))).credentialsIncluded,false);
+  const targetRoot=join(root,'merge-target'),target=openDatabase(join(targetRoot,'tangram.db')),targetStore=new Store({db:target});
+  const existing=targetStore.apply({type:'node.create',title:'云端已有笔记',raw_text:'保留云端数据',status:'inbox'})[0].target_id;
+  const dry=await importSnapshot(target,targetRoot,dir);assert.ok(dry.pendingEvents>0);
+  await importSnapshot(target,targetRoot,dir,{commit:true});
+  assert.equal(target.prepare('SELECT raw_text FROM nodes WHERE id=?').get(existing).raw_text,'保留云端数据');
+  assert.equal(target.prepare('SELECT raw_text FROM nodes WHERE id=?').get(id).raw_text,'备份验证内容');
+  assert.equal((await importSnapshot(target,targetRoot,dir,{commit:true})).importedEvents,0);target.close();
+  console.log(JSON.stringify({passed:10,root}));
+}finally{db.close();}
