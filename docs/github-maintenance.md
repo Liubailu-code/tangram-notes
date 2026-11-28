@@ -27,6 +27,34 @@
 node scripts/export-github-records.mjs --repo Liubailu-code/tangram-notes
 ```
 
-需要已登录的 GitHub CLI；可用 GH_BIN 指定 gh 可执行文件，GH_CONFIG_DIR 指定本机配置位置。导出目录默认 repository-records/，已被 Git 忽略。脚本只读 GitHub，不写评论，不重新触发 CI，不导出凭证或工作流日志。
+需要已登录的 GitHub CLI；可用 GH_BIN 指定 gh 可执行文件，GH_CONFIG_DIR 指定本机配置位置。导出目录默认 repository-records/，已被 Git 忽略。脚本只读 GitHub，不写评论，不重新触发 CI，不导出凭证。追加 --logs 可同时保留已结束运行的 CI 日志，包括真实失败与修复前后的检查；尚未结束的运行列入 pendingLogRuns。
 
 这些初始样本主要覆盖单账号维护、PR 关联、跨提交文件变更及 CI。多作者并发、review request、冲突解决、驳回后修改等场景尚未自然发生，不应据此声称已有完整多 agent 协作数据。后续遇到真实问题时继续累计。
+
+## 分析字段与边界
+
+| 导出内容 | 关联字段与用途 |
+|---|---|
+| issues.json / issues/编号/timeline.json | number、state、labels、created_at、closed_at；时间线中的关联 PR、提交和关闭动作 |
+| pull-requests/编号/pull.json | head.sha、base.sha、merge_commit_sha、merged_at；区分提出、当前版本与合并 |
+| pull-requests/编号/commits.json、files.json | PR 内提交和文件差异；patch 缺失不能视为没有变化，大文件/二进制需另取内容 |
+| reviews.json、review-comments.json、comments.json | 评审、行评论与普通讨论分开；空列表按原样保留 |
+| commits.json | 默认分支历史；未合并分支的提交需要从对应 PR 中读取 |
+| checks/提交SHA/ | 当前 PR head 及导出时主分支的检查/状态；更早检查可结合各次 workflow run 的 head_sha |
+| workflow-runs.json、workflow-runs/运行ID/jobs.json | event、head_sha、conclusion、run_attempt、任务及步骤结果；push 和 PR 检查可能是不同运行 |
+| workflow-runs/运行ID/logs.txt | --logs 时下载的已结束 CI 日志，可定位真实失败原因；默认不下载 |
+| manifest.json | 生成时间、completed、资源清单和汇总；completed=false 说明导出中断 |
+
+导出是逐项读取的时间快照，不是 GitHub 的原子事务；读取期间仍可能出现新提交或新的 CI 状态。分析时保留 generatedAt 与各记录本身时间。重复运行得到独立快照，不用本次读取时间替代事件原时间。
+
+## 已产生的维护记录
+
+- [服务端导入 PR #5](https://github.com/Liubailu-code/tangram-notes/pull/5)：两个提交、226 项隔离回归和实际 CI，已合并。
+- [工作台导入 PR #7](https://github.com/Liubailu-code/tangram-notes/pull/7)：包含源码导入、构建修复、测试时序修复和最终通过的浏览器 CI，已合并。
+- [构建问题 #6](https://github.com/Liubailu-code/tangram-notes/issues/6)：保留入口问题、CI 暴露的静态路径冲突及修复说明，随 PR #7 关闭。
+
+后续批次及最新状态请读取仓库 Issues、Pull requests、Actions 或重新导出，避免把本页静态记录当成实时状态。
+
+- [运维导入 PR #8](https://github.com/Liubailu-code/tangram-notes/pull/8)：Windows 服务端、浏览器和 Linux 运维/处理合约均已通过，使用 merge commit 合并。
+
+导出工具已在本仓库完成两次真实读取：preflight 为工作台 PR 期间快照，workspace-complete 为前两批合并后快照（包含 CI 日志）。这些本机输出不随 Git 提交。

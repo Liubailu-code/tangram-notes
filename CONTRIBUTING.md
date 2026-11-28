@@ -11,6 +11,8 @@
 - npm run build：TypeScript 检查与 Vite 构建。
 - npm run test:ui、npm run test:agent、npm run test:processing-ui：真实无头浏览器与本地模拟模型接口。
 
+首次运行浏览器回归可先执行 npx playwright install chromium。Linux 需要浏览器系统依赖时使用 npx playwright install --with-deps chromium。
+
 浏览器检查可用 TANGRAM_BROWSER_EXECUTABLE 指定已安装的 Chrome/Chromium；未指定时 Windows 优先使用系统 Chrome，其余使用 Playwright 安装的 Chromium。CI 安装测试浏览器。Windows 专属 OCR 测试由 Windows runner 承担。
 
 ## 数据边界
