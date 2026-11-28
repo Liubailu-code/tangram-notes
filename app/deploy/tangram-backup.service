@@ -1,0 +1,15 @@
+[Unit]
+Description=Consistent Tangram data backup
+[Service]
+Type=oneshot
+User=tangram
+Group=tangram
+WorkingDirectory=/opt/tangram/app
+Environment=TANGRAM_ROOT=/var/lib/tangram
+ExecStart=/opt/tangram/runtime/bin/node /opt/tangram/app/scripts/backup.mjs create
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tangram/backups
+MemoryMax=400M
