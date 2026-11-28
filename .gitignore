@@ -1,0 +1,32 @@
+# Runtime data, credentials and captured user content
+/data/
+/backups/
+/.cache/
+/.tmp/
+/repository-records/
+**/node_modules/
+**/dist/
+**/.tmp/
+**/.cache/
+**/feishu.json
+**/gateway.json
+**/processing.json
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.pem
+*.key
+*.p12
+*.pfx
+*.log
+*.tsbuildinfo
+*.tar.gz
+*.zip
+# Local inspection and generated SSR bundles
+app/.tmp-*

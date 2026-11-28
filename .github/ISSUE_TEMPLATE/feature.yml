@@ -1,0 +1,17 @@
+name: 功能需求
+description: 用户目标、范围与验收条件
+title: "feat: "
+labels: ["type:feature"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 用户目标和当前困难
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收条件
+    validations:
+      required: true
