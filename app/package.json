@@ -13,7 +13,6 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "shot": "node scripts/shot.mjs",
     "test:workspace": "node scripts/workspace-check.mjs && node scripts/workspace-restart-check.mjs",
     "test:agent": "node scripts/build.mjs && node scripts/note-agent-check.mjs",
     "test:ui": "node scripts/build.mjs && node scripts/workspace-ui-check.mjs",
