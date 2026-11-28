@@ -131,7 +131,7 @@ try {
   check('existing classification advice no longer creates a yellow suggestion block', (await req(`/api/nodes/${second}`)).suggestion?.parentId === branch.id && await page.locator('.suggestbar').count() === 0 && !(await page.locator('.reader-body:visible').innerText()).includes('建议放到'));
   await page.screenshot({path:join(rootDir,'unclassified-tab.png'),fullPage:true});
   await row(first).click();
-  check('an inactive unclassified tab keeps its subtle yellow background', await secondTab.locator('..').evaluate(el => getComputedStyle(el).backgroundColor) === 'rgb(255, 247, 221)');
+  await eventually(async () => await secondTab.getAttribute('aria-selected') === 'false' && await secondTab.locator('..').evaluate(el => getComputedStyle(el).backgroundColor) === 'rgb(255, 247, 221)', 'an inactive unclassified tab keeps its subtle yellow background');
   await secondTab.click();
   await page.reload();
   await eventually(async () => (await secondTabClass()).includes('unclassified'), 'reloading restores the unclassified tab marker from saved knowledge');
