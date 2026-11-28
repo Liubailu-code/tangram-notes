@@ -19,8 +19,8 @@ export function searchText(db, query, { limit = 30 } = {}) {
         `SELECT node_id AS id,
                 bm25(node_fts, 6.0, 1.0, 2.0) AS score,
                 snippet(node_fts, 2, '<em>', '</em>', '…', 18) AS snip
-           FROM node_fts
-          WHERE node_fts MATCH ?
+           FROM node_fts JOIN nodes n ON n.id = node_fts.node_id
+          WHERE node_fts MATCH ? AND n.deleted_at IS NULL AND n.status <> 'archived'
           ORDER BY score
           LIMIT ?`
       )
@@ -119,13 +119,15 @@ export function searchGraph(db, seedIds, { limit = 30 } = {}) {
   const rows = db
     .prepare(
       `SELECT e.dst_id AS id, MAX(e.weight) AS score
-         FROM edges e
-        WHERE e.deleted_at IS NULL AND e.status = 'active' AND e.src_id IN (${marks})
+         FROM edges e JOIN nodes n ON n.id = e.dst_id
+        WHERE n.deleted_at IS NULL AND n.status <> 'archived'
+          AND e.deleted_at IS NULL AND e.status = 'active' AND e.src_id IN (${marks})
         GROUP BY e.dst_id
         UNION
        SELECT e.src_id AS id, MAX(e.weight) AS score
-         FROM edges e
-        WHERE e.deleted_at IS NULL AND e.status = 'active' AND e.dst_id IN (${marks})
+         FROM edges e JOIN nodes n ON n.id = e.src_id
+        WHERE n.deleted_at IS NULL AND n.status <> 'archived'
+          AND e.deleted_at IS NULL AND e.status = 'active' AND e.dst_id IN (${marks})
         GROUP BY e.src_id`
     )
     .all(...seedIds, ...seedIds);
@@ -161,7 +163,7 @@ export function search(db, query, { limit = 20, exclude = [] } = {}) {
 
   const detail = db.prepare(
     `SELECT n.*, (SELECT COUNT(*) FROM edges e WHERE e.deleted_at IS NULL AND e.status='active' AND (e.src_id = n.id OR e.dst_id = n.id)) AS degree
-       FROM nodes n WHERE n.id = ?`
+       FROM nodes n WHERE n.id = ? AND n.deleted_at IS NULL AND n.status <> 'archived'`
   );
   return fused
     .map((h) => {

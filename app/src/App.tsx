@@ -190,7 +190,7 @@ export function App() {
       }
     }, 200);
     return () => clearTimeout(t);
-  }, [q]);
+  }, [q, refreshKey]);
 
   /* ---------------- 选中一条知识 ---------------- */
   const openRequest = useRef(0);
@@ -369,6 +369,14 @@ export function App() {
     return () => window.removeEventListener("keydown", h);
   }, [selected, looseOpen, toggleStar]);
 
+  // All delete entry points remove every open view after the write succeeds.
+  const deleteNote = async (id: string) => {
+    await api.updateNode(id, { status: "archived" });
+    notebook.forget([id]);
+    if (target.id === id) setTarget({ id: null, title: null });
+    setRefreshKey(k => k + 1);
+  };
+
   /* ---------------- 右键菜单 ---------------- */
   const contextItems = (id: string): MenuItem[] => {
     const isStar = starred.has(id);
@@ -430,10 +438,8 @@ export function App() {
         onClick: async () => {
           if (!window.confirm("删除这一条？它会从树上消失，但事件日志里还在，可以恢复。")) return;
           try {
-            await api.updateNode(id, { status: "archived" });
+            await deleteNote(id);
             push("已删除", "ok");
-            setSelected(null);
-            setRefreshKey((k) => k + 1);
           } catch (e) {
             push(errMsg(e), "err");
           }
@@ -567,7 +573,7 @@ export function App() {
             <strong>Tangram</strong>
             <button className="compact-inbox ghost sm" onClick={() => setLooseOpen(v=>!v)}>未归类 {looseVisible.length}</button>
           </div>
-          <NotebookWorkspace notebook={notebook} refreshToken={refreshKey} starred={starred} push={push}
+          <NotebookWorkspace notebook={notebook} refreshToken={refreshKey} starred={starred} push={push} onDelete={deleteNote}
             onChanged={() => setRefreshKey(k => k + 1)} pickParent={pickParent} onStar={toggleStar} onNavigate={openNode} onExport={(id,title) => setExportTarget({id,title})} />
           <div className={"capture-switchbar" + (composerVisible ? " expanded" : "")}>
             <button className="capture-switch" aria-controls="capture-panel" aria-expanded={composerVisible} onClick={() => setComposerVisible(v => !v)}>
@@ -637,7 +643,7 @@ export function App() {
             openNode(id);
             setLooseOpen(false);
           }}
-          onDelete={async id=>{try{await api.updateNode(id,{status:"archived"});notebook.forget([id]);setRefreshKey(k=>k+1);}catch(e){push(errMsg(e),"err");throw e;}}}
+          onDelete={async id=>{try{await deleteNote(id);}catch(e){push(errMsg(e),"err");throw e;}}}
           onRestore={async id=>{try{await api.updateNode(id,{status:"inbox"});setRefreshKey(k=>k+1);}catch(e){push(errMsg(e),"err");throw e;}}}
           onClose={() => setLooseOpen(false)}
           onDragStart={() => setLooseDropping(true)}

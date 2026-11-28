@@ -401,6 +401,75 @@ try {
     check(platform + ' shortcut labels match the platform', (await otherPage.locator('.composer-kbd').innerText()).includes(expected));
     await other.close();
   }
+  // Deletion must update the tree, references and every open copy of a note.
+  const deletion = await browser.newContext({viewport:{width:1440,height:1000}});
+  const deletePage = await deletion.newPage();
+  deletePage.on('pageerror',e=>errors.push(e.message));
+  const deleteRoot = await req('/api/nodes',{title:'删除回归知识树',isFolder:true,status:'active',level:2});
+  const victim = await req('/api/nodes',{title:'待删除笔记',body_md:'删除后保留的原文',status:'active',parentId:deleteRoot.id});
+  const survivor = await req('/api/nodes',{title:'保留的笔记',body_md:'其他内容不受影响',status:'active',parentId:deleteRoot.id});
+  const deleteCollection = await req('/api/collections',{title:'删除回归收藏夹'});
+  await req('/api/collections/transfer-item',{nodeId:victim.id,to:deleteCollection.id});
+  await deletePage.goto(base);
+  const deleteRow = id=>deletePage.locator('[data-node-id="'+id+'"]');
+  if (await deleteRow(deleteRoot.id).getAttribute("aria-expanded") !== "true") await deleteRow(deleteRoot.id).click();
+  await deleteRow(survivor.id).click();
+  await deleteRow(victim.id).click();
+  await deletePage.getByRole('tab',{name:'待删除笔记',exact:true}).waitFor();
+  await deletePage.getByRole('tab',{name:'保留的笔记',exact:true}).click();
+  await deleteRow(victim.id).click({button:'right'});
+  deletePage.once('dialog',dialog=>dialog.dismiss());
+  await deletePage.locator('.menu').getByRole('button',{name:'删除',exact:true}).click();
+  check('cancelling deletion preserves the note and its open tab',db.prepare('SELECT status FROM nodes WHERE id=?').get(victim.id).status==='active'&&await deletePage.getByRole('tab',{name:'待删除笔记',exact:true}).count()===1);
+  await deleteRow(victim.id).click({button:'right'});
+  deletePage.once('dialog',dialog=>dialog.accept());
+  await deletePage.locator('.menu').getByRole('button',{name:'删除',exact:true}).click();
+  await eventually(async()=>await deleteRow(victim.id).count()===0,'context deletion removes a classified note from the tree');
+  await eventually(async()=>await deletePage.getByRole('tab',{name:'待删除笔记',exact:true}).count()===0,'context deletion closes the deleted note rather than the unrelated tab');
+  check('deleting a note preserves unrelated tabs and source text',await deletePage.getByRole('tab',{name:'保留的笔记',exact:true}).getAttribute('aria-selected')==='true'&&db.prepare('SELECT body_md FROM nodes WHERE id=?').get(victim.id).body_md==='删除后保留的原文');
+  check('deleted notes disappear from custom collections and tree counts',(await req('/api/collections/'+deleteCollection.id)).items.length===0&&(await req('/api/trees/'+deleteRoot.id)).nodes.find(n=>n.id===deleteRoot.id).childCount===1&&(await req('/api/trees')).trees.find(n=>n.id===deleteRoot.id).size===2);
+  await deletePage.reload();
+  await eventually(async()=>await deleteRow(deleteRoot.id).count()===1,'the deletion workspace reloads');
+  await eventually(async()=>await deletePage.getByRole('tab',{name:'保留的笔记',exact:true}).count()===1,'reload retains the surviving tab');
+  check('deleted tabs do not reappear after reload',await deletePage.getByRole('tab',{name:'待删除笔记',exact:true}).count()===0);
+
+  // A note shown in both panes must disappear from both, including saved layout.
+  if (await deleteRow(deleteRoot.id).getAttribute("aria-expanded") !== "true") await deleteRow(deleteRoot.id).click();
+  await deleteRow(survivor.id).click();
+  await deletePage.locator('.note-document:not([hidden]) summary[aria-label="更多笔记操作"]').click();
+  await deletePage.locator('.note-document:not([hidden])').getByRole('button',{name:'在另一栏打开',exact:true}).click();
+  await eventually(async()=>await deletePage.getByRole('tab',{name:'保留的笔记',exact:true}).count()===2,'the same note opens in both panes');
+  const rightDoc = deletePage.locator('[data-pane="right"] .note-document:not([hidden])');
+  await deletePage.locator('#nav-search-input').fill('保留的笔记');
+  await deletePage.locator('.navhit').filter({hasText:'保留的笔记'}).waitFor();
+  await rightDoc.locator('summary[aria-label="更多笔记操作"]').click();
+  deletePage.once('dialog',dialog=>dialog.accept());
+  await rightDoc.getByRole('button',{name:'删除',exact:true}).click();
+  await eventually(async()=>await deletePage.getByRole('tab',{name:'保留的笔记',exact:true}).count()===0,'reader deletion closes every copy in both panes');
+  await eventually(async()=>await deletePage.locator('.navhit').filter({hasText:'保留的笔记'}).count()===0,'deletion refreshes results for the current search query');
+  check('deleting the last split note collapses to one empty pane',await deletePage.locator('.note-pane').count()===1&&await deletePage.locator('.pane-empty').isVisible());
+  check('deleted identities are removed from the persistent workspace',!await deletePage.evaluate(id=>JSON.stringify(JSON.parse(localStorage.getItem('tangram.workspace.v2'))).includes(id),survivor.id));
+
+  // Failed writes must leave the note usable and report the actual failure.
+  const failing = await req('/api/nodes',{title:'删除失败保留笔记',body_md:'失败时保留内容',status:'active',parentId:deleteRoot.id});
+  await deletePage.reload();
+  if (await deleteRow(deleteRoot.id).getAttribute("aria-expanded") !== "true") await deleteRow(deleteRoot.id).click();
+  await deleteRow(failing.id).click();
+  await deletePage.locator('.note-document:not([hidden]) .detail-title').waitFor();
+  await deletePage.route('**/api/nodes/'+failing.id,async route=>{
+    if(route.request().method()==='PATCH')await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'unavailable',message:'测试删除失败'}})});
+    else await route.continue();
+  });
+  await deletePage.locator('.note-document:not([hidden]) summary[aria-label="更多笔记操作"]').click();
+  deletePage.once('dialog',dialog=>dialog.accept());
+  await deletePage.locator('.note-document:not([hidden])').getByRole('button',{name:'删除',exact:true}).click();
+  await deletePage.locator('.toast.err').filter({hasText:'测试删除失败'}).waitFor();
+  check('failed reader deletion keeps the tab and persisted note',await deletePage.getByRole('tab',{name:'删除失败保留笔记',exact:true}).count()===1&&db.prepare('SELECT status FROM nodes WHERE id=?').get(failing.id).status==='active');
+  await deletePage.unroute('**/api/nodes/'+failing.id);
+  await deletePage.evaluate(({victim,survivor})=>localStorage.setItem('tangram.workspace.v2',JSON.stringify({left:[victim],right:[survivor],leftId:victim,rightId:survivor,split:true,focused:'right',ratio:50,documentIds:[victim,survivor]})),{victim:victim.id,survivor:survivor.id});
+  await deletePage.reload();
+  await eventually(async()=>await deletePage.locator('.note-pane').count()===1&&await deletePage.getByRole('tab').count()===0,'legacy saved layouts discard archived tabs in both panes');
+  await deletion.close();
   check('no browser runtime errors', errors.length === 0);
   check('UI operations preserve event replay consistency', replayCheck(db).ok);
   console.log(JSON.stringify({ passed: count, screenshot: join(rootDir, 'desktop.png'), rootDir }));

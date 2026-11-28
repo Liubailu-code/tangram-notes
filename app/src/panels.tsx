@@ -172,6 +172,7 @@ export function DetailPanel({
   id,
   onClose,
   onChanged,
+  onDelete,
   push,
   pickParent,
   starred,
@@ -184,6 +185,7 @@ export function DetailPanel({
   refreshToken?: number;
   onClose: () => void;
   onChanged: () => void;
+  onDelete: (id: string) => Promise<void>;
   push: Push;
   pickParent: (current: string | null, cb: (p: PickedParent) => void) => void;
   starred: boolean;
@@ -392,12 +394,18 @@ export function DetailPanel({
           {n.status !== "archived" ? (
             <button
               className="ghost sm danger"
+              disabled={busy}
               onClick={async () => {
                 if (!window.confirm(`删除「${n.title}」？`)) return;
-                await api.updateNode(id, { status: "archived" });
-                push("已删除", "ok");
-                onChanged();
-                onClose();
+                setBusy(true);
+                try {
+                  await onDelete(id);
+                  push("已删除", "ok");
+                } catch (e) {
+                  push(errMsg(e), "err");
+                } finally {
+                  setBusy(false);
+                }
               }}
             >
               删除
