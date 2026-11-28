@@ -292,8 +292,9 @@ try {
   const compactInbox = await page.locator('.loosepop').boundingBox();
   check('narrow inbox stays inside the viewport', compactInbox.x >= 0 && compactInbox.x + compactInbox.width <= 392);
   await page.locator(`[data-inbox-id="${saved.id}"]`).click();
-  await page.locator('.reader-actions:visible > summary').click();
-  await page.getByRole('button', { name: '在另一栏打开', exact: true }).click();
+  const compactDocument = page.locator(`.note-document[id$="-panel-${saved.id}"]:not([hidden])`);
+  await compactDocument.locator('.reader-actions > summary').click();
+  await compactDocument.getByRole('button', { name: '在另一栏打开', exact: true }).click();
   const compactUnclassifiedTab = page.locator(`[data-pane=right] [role=tab][aria-controls$="-panel-${saved.id}"]`);
   await compactUnclassifiedTab.scrollIntoViewIfNeeded();
   await eventually(async () => (await compactUnclassifiedTab.locator('..').getAttribute('class')).includes('unclassified'), 'unclassified tabs stay marked in the narrow viewport');

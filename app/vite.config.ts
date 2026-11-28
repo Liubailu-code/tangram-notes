@@ -13,6 +13,8 @@ export default defineConfig({
   },
   envPrefix: ["VITE_", "TAURI_"],
   build: {
+    // /assets/ is reserved for content-addressed note images in the HTTP API.
+    assetsDir: "static",
     target: "chrome110",
     sourcemap: true,
   },
