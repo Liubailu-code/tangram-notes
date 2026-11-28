@@ -26,3 +26,38 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - run: npm ci
       - run: npm run test:server
+  workspace:
+    name: Workspace / Chromium / Node 22
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npx playwright install chromium
+      - name: TypeScript and Vite build
+        run: npm run build
+      - name: Workspace browser regression against Vite output
+        run: node scripts/workspace-ui-check.mjs
+      - name: Direct esbuild output
+        run: node scripts/build.mjs
+      - name: Model and capture browser contracts
+        run: node scripts/note-agent-check.mjs
+      - name: Materials and draft browser regression
+        run: node scripts/processing-ui-check.mjs
+      - name: Screenshots from isolated fixtures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workspace-screenshots
+          include-hidden-files: true
+          path: app/.tmp/**/*.png
+          if-no-files-found: ignore
+          retention-days: 30
