@@ -1,0 +1,37 @@
+import { browserLaunchOptions } from './browser.mjs';
+import assert from 'node:assert/strict';
+import { mkdtempSync,mkdirSync } from 'node:fs';
+import { join,resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { openDatabase,Store } from '../server/store.mjs';
+import { AssetStore } from '../server/assets.mjs';
+import { startServer } from '../server/api.mjs';
+mkdirSync('.tmp',{recursive:true});const root=mkdtempSync(resolve('.tmp/processing-ui-'));
+const db=openDatabase(join(root,'tangram.db')),store=new Store({db});
+const folder=store.apply({type:'node.create',title:'材料验证文件夹',status:'active',is_folder:true})[0].target_id;
+const id=store.apply({type:'node.create',title:'材料验证笔记',raw_text:'用户原文保持',body_md:'用户编辑后的正文',status:'active',parentId:folder})[0].target_id;
+store.apply({type:'material.record',id:'ui_material',nodeId:id,kind:'ocr',text:'原图中提取的唯一证据',engine:'fixture',metadata:{}});
+store.apply({type:'draft.record',id:'ui_draft',nodeId:id,title:'候选标题',body_md:'候选结果包含新的详细知识',base_hash:'fixture'});
+db.prepare("INSERT INTO processing_tasks(id,node_id,source_json,status,stage,snapshot_json,run_after,created_at,updated_at) VALUES('ui_task',?,'{}','review','finalize','{}',0,0,0)").run(id);
+const service=await startServer({db,store,rootDir:root,assets:new AssetStore(root),staticDir:resolve('dist')});
+let browser,count=0;const errors=[];const check=(name,value)=>{assert.ok(value,name);console.log('ok '+name);count++;};
+try {
+  browser=await chromium.launch(browserLaunchOptions());
+  const page=await browser.newPage({viewport:{width:1440,height:1000}});page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(`http://127.0.0.1:${service.port}`);
+  await page.locator(`[data-node-id="${folder}"]`).click();
+  await page.locator(`[data-node-id="${id}"]`).click();
+  await page.getByText('整理状态：新草稿待查看').waitFor();
+  check('existing body remains visible while generated draft is pending',(await page.locator('body').innerText()).includes('用户编辑后的正文'));
+  await page.getByText('提取材料 · 1 份',{exact:true}).click();await page.getByText('图片提取',{exact:true}).click();
+  check('source extraction can be opened independently',await page.getByText('原图中提取的唯一证据',{exact:true}).isVisible());
+  await page.getByText('候选草稿 · 正文编辑已保留',{exact:true}).click();
+  check('candidate draft is readable before replacement',await page.getByText('候选结果包含新的详细知识',{exact:true}).isVisible());
+  await page.getByRole('button',{name:'采纳这份草稿',exact:true}).click();
+  await page.waitForTimeout(200);
+  check('explicit acceptance preserves raw materials',db.prepare('SELECT body_md,raw_text FROM nodes WHERE id=?').get(id).raw_text==='用户原文保持'&&db.prepare('SELECT body_md FROM nodes WHERE id=?').get(id).body_md==='候选结果包含新的详细知识');
+  assert.equal(db.prepare("SELECT status FROM processing_tasks WHERE id='ui_task'").get().status,'done');
+  await page.screenshot({path:join(root,'materials-and-draft.png'),fullPage:true});
+  check('new material and draft controls do not raise browser errors',errors.length===0);
+  console.log(JSON.stringify({passed:count,root}));
+}finally{await browser?.close();await new Promise(done=>service.server.close(done));db.close();}
