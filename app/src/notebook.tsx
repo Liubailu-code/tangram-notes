@@ -63,18 +63,19 @@ export function useNotebookWorkspace() {
   }), []);
   const forget = useCallback((ids: string[]) => setLayout(s => {
     const left = s.left.filter(id => !ids.includes(id)), right = s.right.filter(id => !ids.includes(id));
+    const documentIds = s.documentIds.filter(id => !ids.includes(id));
     const leftId = left.includes(s.leftId || "") ? s.leftId : left[0] || null;
     const rightId = right.includes(s.rightId || "") ? s.rightId : right[0] || null;
-    if (s.split && (!left.length || !right.length)) return {...s, left:[...left,...right], right:[], leftId:leftId || rightId, rightId:null, split:false, focused:"left"};
-    return {...s,left,right,leftId,rightId};
+    if (s.split && (!left.length || !right.length)) return {...s, documentIds, left:[...new Set([...left,...right])], right:[], leftId:leftId || rightId, rightId:null, split:false, focused:"left"};
+    return {...s,documentIds,left,right,leftId,rightId};
   }), []);
   const ratio = useCallback((value: number) => setLayout(s => ({ ...s, ratio: Math.max(30, Math.min(70, value)) })), []);
   return { layout, selected: layout.split && layout.focused === "right" ? layout.rightId : layout.leftId, select, close, beside, split, focus, ratio, place, forget };
 }
 
-export function NotebookWorkspace({ notebook, refreshToken, starred, push, onChanged, pickParent, onStar, onNavigate, onExport }: {
+export function NotebookWorkspace({ notebook, refreshToken, starred, push, onChanged, onDelete, pickParent, onStar, onNavigate, onExport }: {
   notebook: ReturnType<typeof useNotebookWorkspace>; refreshToken: number; starred: Set<string>;
-  push: (m: string, kind?: "ok" | "err" | "") => void; onChanged: () => void;
+  push: (m: string, kind?: "ok" | "err" | "") => void; onChanged: () => void; onDelete: (id: string) => Promise<void>;
   pickParent: (current: string | null, cb: (p: { id: string; title: string } | null) => void) => void;
   onStar: (id: string, star: boolean) => void; onNavigate: (id: string) => void; onExport: (id: string, title: string) => void;
 }) {
@@ -118,7 +119,7 @@ export function NotebookWorkspace({ notebook, refreshToken, starred, push, onCha
     Promise.all(idsKey.split(",").filter(Boolean).map(async id => {
       try {
         const {node: n, edges} = await api.node(id);
-        if (current && n.isFolder && !layout.documentIds.includes(id)) notebook.forget([id]);
+        if (current && (n.status === "archived" || (n.isFolder && !layout.documentIds.includes(id)))) notebook.forget([id]);
         // Match the inbox: standalone notes without active tree edges, excluding folders and domain roots.
         const unclassified = n.status !== "archived" && !n.isFolder && !(n.level === 2 && n.status === "active")
           && !edges.some(e => e.rel === "part_of" && e.status === "active");
@@ -152,7 +153,7 @@ export function NotebookWorkspace({ notebook, refreshToken, starred, push, onCha
       </div>
       <div className="pane-documents">
         {layout[side].map(id => <div key={id} className="note-document" role="tabpanel" id={side + "-panel-" + id} aria-labelledby={side + "-tab-" + id} hidden={id !== activeId}>
-          <DetailPanel id={id} refreshToken={refreshToken} onClose={() => notebook.close(id, side)} onChanged={onChanged}
+          <DetailPanel id={id} refreshToken={refreshToken} onClose={() => notebook.close(id, side)} onChanged={onChanged} onDelete={onDelete}
             push={push} pickParent={pickParent} starred={starred.has(id)} onStar={onStar} onNavigate={onNavigate} onOpenBeside={id => notebook.beside(id,true)} onExport={onExport} />
         </div>)}
         {!activeId && <div className="pane-empty">

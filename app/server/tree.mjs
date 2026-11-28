@@ -21,8 +21,9 @@ export function listTrees(db) {
   const rows = db
     .prepare(
       `SELECT n.*,
-              (SELECT COUNT(*) FROM edges e
-                 WHERE e.rel = ? AND e.dst_id = n.id AND e.deleted_at IS NULL AND e.status = 'active') AS children,
+              (SELECT COUNT(*) FROM edges e JOIN nodes child ON child.id = e.src_id
+                 WHERE e.rel = ? AND e.dst_id = n.id AND e.deleted_at IS NULL AND e.status = 'active'
+                   AND child.deleted_at IS NULL AND child.status <> 'archived') AS children,
               (SELECT COUNT(*) FROM edges e
                  WHERE e.rel = ? AND e.src_id = n.id AND e.deleted_at IS NULL AND e.status = 'active') AS parents
          FROM nodes n
@@ -62,8 +63,9 @@ export function countDescendants(db, rootId) {
   const seen = new Set([rootId]);
   let frontier = [rootId];
   const stmt = db.prepare(
-    `SELECT src_id FROM edges
-      WHERE rel = ? AND dst_id = ? AND deleted_at IS NULL AND status = 'active'`
+    `SELECT e.src_id FROM edges e JOIN nodes child ON child.id = e.src_id
+      WHERE e.rel = ? AND e.dst_id = ? AND e.deleted_at IS NULL AND e.status = 'active'
+        AND child.deleted_at IS NULL AND child.status <> 'archived'`
   );
   while (frontier.length) {
     const next = [];
@@ -85,14 +87,15 @@ export function countDescendants(db, rootId) {
  * 前端据此渲染缩进树 —— 扁平数组比嵌套对象好做增量更新和拖拽。
  */
 export function treeOf(db, rootId, { maxNodes = MAX_TREE_NODES } = {}) {
-  const root = db.prepare(`SELECT * FROM nodes WHERE id = ? AND deleted_at IS NULL`).get(rootId);
+  const root = db.prepare(`SELECT * FROM nodes WHERE id = ? AND deleted_at IS NULL AND status <> 'archived'`).get(rootId);
   if (!root) return { root: null, nodes: [], truncated: false };
 
   const rows = db
     .prepare(
-      `SELECT n.*, (SELECT COUNT(*) FROM edges e
-                      WHERE e.rel = ? AND e.dst_id = n.id AND e.deleted_at IS NULL AND e.status = 'active') AS child_count
-         FROM nodes n WHERE n.deleted_at IS NULL`
+      `SELECT n.*, (SELECT COUNT(*) FROM edges e JOIN nodes child ON child.id = e.src_id
+                      WHERE e.rel = ? AND e.dst_id = n.id AND e.deleted_at IS NULL AND e.status = 'active'
+                        AND child.deleted_at IS NULL AND child.status <> 'archived') AS child_count
+         FROM nodes n WHERE n.deleted_at IS NULL AND n.status <> 'archived'`
     )
     .all(PART_OF);
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -184,8 +187,9 @@ export function listCollections(db) {
     .prepare(
       `SELECT c.*, (SELECT COUNT(*) FROM collections k
                      WHERE k.parent_id = c.id AND k.deleted_at IS NULL) AS childCount,
-              (SELECT COUNT(*) FROM collection_items ci
-                 WHERE ci.collection_id = c.id AND ci.deleted_at IS NULL) AS ownItems
+              (SELECT COUNT(*) FROM collection_items ci JOIN nodes n ON n.id = ci.node_id
+                 WHERE ci.collection_id = c.id AND ci.deleted_at IS NULL
+                   AND n.deleted_at IS NULL AND n.status <> 'archived') AS ownItems
          FROM collections c WHERE c.deleted_at IS NULL`
     )
     .all();
@@ -236,7 +240,7 @@ export function collectionNodes(db, id, { limit = 200 } = {}) {
     : db
         .prepare(
           `SELECT n.* FROM nodes n JOIN collection_items ci ON ci.node_id = n.id
-            WHERE ci.collection_id = ? AND ci.deleted_at IS NULL AND n.deleted_at IS NULL
+            WHERE ci.collection_id = ? AND ci.deleted_at IS NULL AND n.deleted_at IS NULL AND n.status <> 'archived'
             ORDER BY ci.created_at DESC LIMIT ?`
         )
         .all(id, limit);
