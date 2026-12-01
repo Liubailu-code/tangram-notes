@@ -5,6 +5,7 @@
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = FULL;
 PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
@@ -245,3 +246,5 @@ CREATE TABLE IF NOT EXISTS model_requests (
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL, day TEXT NOT NULL, created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_model_day ON model_requests(day);
+
+CREATE INDEX IF NOT EXISTS idx_capture_requests_created ON capture_requests(created_at);
