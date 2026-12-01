@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errMsg } from "./ui";
-import { beginNodeDrag, dragState, finishDrag as resetDrag } from "./drag";
+import { beginNodeDrag, dragState, finishDrag as resetDrag, isNodeDragActive, snapshotDragTarget } from "./drag";
 import { NavIcon } from "./icons";
 import { DragHandle } from "./drag-handle";
 import { shortcut } from "./platform";
@@ -311,9 +311,15 @@ export function NavPane({
       }
     },
     drop: (x,y,id,from) => {
+      if (!isNodeDragActive() && !id) { endDragUi(); return; }
       const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-node-id],[data-collection-id]");
-      if (el?.dataset.nodeId && el.dataset.nodeId !== id) onMove(id, el.dataset.nodeId);
-      else if (el?.dataset.collectionId) onAddToCollection(id, el.dataset.collectionId, from);
+      if (el?.dataset.nodeId && el.dataset.nodeId !== id) {
+        setFolderFocus(snapshotDragTarget(el.dataset.nodeId, from));
+        onMove(id, el.dataset.nodeId);
+      } else if (el?.dataset.collectionId) {
+        setFolderFocus(null);
+        onAddToCollection(id, el.dataset.collectionId, from);
+      }
       endDragUi();
     }
   };
