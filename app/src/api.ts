@@ -385,3 +385,7 @@ export function fileToBase64(file: File): Promise<{ data: string; ext: string; m
     r.readAsDataURL(file);
   });
 }
+
+export function hasHighlightTag(snippet: string | null | undefined): boolean {
+  return Boolean(snippet && snippet.includes("<em>") && snippet.includes("</em>"));
+}

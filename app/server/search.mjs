@@ -9,6 +9,29 @@ import { buildMatchExpr, segmentForIndex } from "./lib/fts.mjs";
 
 const RRF_K = 60;
 
+/** 整理检索摘要高亮片段：转义裸尖括号、保留 <em> 标记并压缩空白，向量命中无 FTS 片段时提取正文摘要 */
+export function formatSearchSnippet(rawSnippet, fallbackText = "", maxChars = 110) {
+  if (rawSnippet && String(rawSnippet).trim()) {
+    const placeholders = [];
+    const safe = String(rawSnippet)
+      .replace(/<\/?em>/g, tag => {
+        placeholders.push(tag);
+        return `\u0000${placeholders.length - 1}\u0000`;
+      })
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/\s+/g, " ")
+      .trim();
+    return safe.replace(/\u0000(\d+)\u0000/g, (_, idx) => placeholders[Number(idx)]);
+  }
+  const plain = String(fallbackText || "").replace(/\s+/g, " ").trim();
+  if (!plain) return null;
+  const clipped = plain.length > maxChars ? plain.slice(0, maxChars).trimEnd() + "…" : plain;
+  return clipped.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+
 /** ① 全文检索 */
 export function searchText(db, query, { limit = 30 } = {}) {
   const expr = buildMatchExpr(query);
@@ -173,7 +196,7 @@ export function search(db, query, { limit = 20, exclude = [] } = {}) {
         node: shapeNode(n, db),
         score: Number(h.score.toFixed(5)),
         from: h.from,
-        snippet: h.snip || null,
+        snippet: formatSearchSnippet(h.snip, n.body_md || n.raw_text),
       };
     })
     .filter(Boolean);
