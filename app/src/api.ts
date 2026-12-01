@@ -356,6 +356,7 @@ export const api = {
   suggestHome: (id: string) => post<HomeSuggestion>(`/api/nodes/${encodeURIComponent(id)}/suggest-home`),
 
   search: (q: string) => get<{ q: string; hits: SearchHit[] }>(`/api/search?q=${encodeURIComponent(q)}`),
+  askPrototype: (question: string, scopeIds: string[] = []) => post<{ answer: string; citations: string[] }>("/api/ask", { question, scopeIds }),
 
   capture: (items: any[], requestId?: string, summarize = false, models: {captureProfileId?:string;summaryProfileId?:string} = {}) => post<{ results: any[] }>("/api/capture", { items, requestId, summarize, ...models }),
   transferCollectionItem: (nodeId: string, to: string, from: string | null = null) => post("/api/collections/transfer-item", { nodeId, to, from }),

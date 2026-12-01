@@ -97,6 +97,7 @@ export function createApp({ db, rootDir, assets, staticDir, store: injectedStore
 
     // ---------- 树 ----------
     // 主视图就是这一组接口：领域树列表 + 单棵树的展开 + 祖先链（面包屑）
+    "POST /api/ask": ({ body }) => ({ answer: "原型占位回答", question: String(body?.question || ""), citations: [] }),
     "GET /api/trees": () => listTrees(db),
 
     "GET /api/trees/:id": ({ params, query }) => {

@@ -638,3 +638,19 @@ export function ExportDialog({ rootId, rootTitle, onClose, push }: any) {
     </Modal>
   );
 }
+
+export function AskDrawerPrototype({ onClose }: { onClose: () => void }) {
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState<string | null>(null);
+  return (
+    <aside className="ask-drawer-prototype" aria-label="询问整库笔记原型">
+      <div className="ask-head">
+        <strong>询问笔记（原型验证）</strong>
+        <button className="ghost xs" onClick={onClose}>关闭</button>
+      </div>
+      <input value={question} onChange={e => setQuestion(e.target.value)} placeholder="输入跨笔记问题…" />
+      <button onClick={async () => { const res = await api.askPrototype(question); setAnswer(res.answer); }}>提问</button>
+      {answer && <p>{answer}</p>}
+    </aside>
+  );
+}
