@@ -1,3 +1,4 @@
+import { stripBrokenHighlight } from "./search-snippet-helper";
 // 前端唯一的后端出口。所有 fetch 都走这里，组件里不出现 URL 字符串。
 // 对应设计里的「typed IPC」：真实项目里这些类型应该由 Rust 侧生成（tauri-specta），
 // demo 里用 TS interface 手工镜像，形状与 api.mjs 一一对应。
@@ -384,4 +385,8 @@ export function fileToBase64(file: File): Promise<{ data: string; ext: string; m
     r.onerror = () => reject(r.error);
     r.readAsDataURL(file);
   });
+}
+
+export function hasHighlightTag(snippet: string | null | undefined): boolean {
+  return Boolean(snippet && stripBrokenHighlight(snippet).includes("<em>"));
 }
