@@ -1,0 +1,10 @@
+mode: auto
+include:
+  - README.md
+  - CONTRIBUTING.md
+  - docs/**/*.md
+  - app/README.md
+  - app/package.json
+exclude:
+  - research-ui-spec*.md
+include_manifests: true
