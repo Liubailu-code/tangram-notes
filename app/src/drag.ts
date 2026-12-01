@@ -27,3 +27,11 @@ export function finishDrag() {
   dragState.folder = false;
   document.body.classList.remove("dragging");
 }
+
+export function isNodeDragActive(): boolean {
+  return dragState.kind === "node" && Boolean(dragState.id);
+}
+
+export function snapshotDragTarget(nodeId: string, fromCollection: string | null = null) {
+  return { nodeId, fromCollection };
+}
