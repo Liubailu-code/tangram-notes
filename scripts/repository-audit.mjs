@@ -5,6 +5,10 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
+  const prNum = /^refs\/pull\/(\d+)\//.exec(process.env.GITHUB_REF || '')?.[1];
+  if (prNum) console.log(`CI Context: PR #${prNum} branch=${process.env.GITHUB_HEAD_REF || ''}`);
+}
 const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
 assert.ok(files.length, 'No tracked files');
 const forbidden = /(^|\/)(data|backups|node_modules|dist|\.tmp|\.cache|repository-records)(\/|$)|(^|\/)(feishu|gateway|processing)\.json$|\.(db(?:-[^/]*)?|sqlite3?(?:-[^/]*)?|pem|key|p12|pfx|log|zip|tar\.gz)$|(^|\/)\.env(?:\.(?!example$).*)?$/;

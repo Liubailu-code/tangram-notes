@@ -9,6 +9,10 @@ import { startServer } from '../server/api.mjs';
 import { enqueueJob, bindWorkerCtx, kickWorker } from '../server/jobs.mjs';
 
 const rootDir = mkdtempSync(join(tmpdir(), 'tangram-regression-'));
+if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
+  const prNum = /^refs\/pull\/(\d+)\//.exec(process.env.GITHUB_REF || '')?.[1];
+  if (prNum) console.log(`CI Context: PR #${prNum} branch=${process.env.GITHUB_HEAD_REF || ''}`);
+}
 const dbPath = join(rootDir, 'tangram.db');
 let db = openDatabase(dbPath);
 let store = new Store({ db });

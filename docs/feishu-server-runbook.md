@@ -80,20 +80,33 @@ ssh -N -L 15177:127.0.0.1:5177 aliserver
 ssh aliserver "cd /opt/tangram/app && runuser -u tangram -- env TANGRAM_ROOT=/var/lib/tangram /opt/tangram/runtime/bin/node scripts/feishu-diagnose.mjs"
 ```
 
-确认下载成功后可显式恢复失败图片，默认不恢复文字或其他账号请求。先检查数量：
+确认下载成功后可显式恢复失败图片，默认只做只读统计（不改动队列，也不恢复文字或其他账号请求）。先检查待恢复数量：
 
 ```powershell
 ssh aliserver "cd /opt/tangram/app && runuser -u tangram -- env TANGRAM_ROOT=/var/lib/tangram /opt/tangram/runtime/bin/node scripts/feishu-retry-images.mjs"
 ```
 
-确认后同一命令追加 `--commit` 重新入队。正常收录 worker 随后保存原图并发送原请求的结果回执，复用原消息和请求去重标识，不需要重发截图。
+核对输出的待恢复图片数量无误后，为同一命令显式追加 `--commit` 参数执行重新入队：
+
+```powershell
+ssh aliserver "cd /opt/tangram/app && runuser -u tangram -- env TANGRAM_ROOT=/var/lib/tangram /opt/tangram/runtime/bin/node scripts/feishu-retry-images.mjs --commit"
+```
+
+正常收录 worker 随后保存原图并发送原请求的结果回执，复用原消息和请求去重标识，不需要重发截图。
 
 生产安装包只包含服务、已打包前端、锁定的 SDK 依赖清单和配置脚本，不包含现有笔记、配置密钥或开发依赖。首次安装脚本遇到已有部署目录/服务/同名用户会停止，不是覆盖升级脚本。
 
 无域名阶段，手机通过飞书收集与阅读；服务器原图和提取材料可在电脑工作台查看。独立手机网页尚未发布。
 
-## 日备份
+## 日备份与恢复核验
 
-`tangram-backup.timer` 每日北京时间 03:30 运行，结果位于 `/var/lib/tangram/backups`。运行 `systemctl start tangram-backup.service` 可手动新增一致性快照；不包含应用凭证。
+`tangram-backup.timer` 每日北京时间 03:30 运行（调用 `node scripts/backup.mjs create`），结果位于 `/var/lib/tangram/backups`。运行 `systemctl start tangram-backup.service` 可手动新增一致性快照；快照不包含应用凭证文件。
+
+对指定快照执行完整性校验或恢复到隔离目录核验时，显式传入 `verify` 或 `restore` 子命令参数：
+
+```powershell
+ssh aliserver "cd /opt/tangram/app && runuser -u tangram -- env TANGRAM_ROOT=/var/lib/tangram /opt/tangram/runtime/bin/node scripts/backup.mjs verify /var/lib/tangram/backups/<快照目录>"
+node app/scripts/backup.mjs restore <本地快照目录> <本地隔离恢复目录>
+```
 
 本轮已将真实快照复制到 `D:\Myworkbench\backups\server`，并恢复到隔离目录检查。后续持续复制到独立存储与保留周期仍待配置。
