@@ -47,7 +47,7 @@ jobs:
       - run: python -m compileall -q integrations
       - name: Compose API stays available with Redis stopped
         run: |
-          docker compose up --build --wait --wait-timeout 120 agent-api
+          docker compose up --build --wait --wait-timeout 120 agent-api local-ingress
           docker compose stop redis
           curl --fail --silent --show-error http://127.0.0.1:8000/healthz
           curl --fail --silent --show-error http://127.0.0.1:8000/api/v1/ingest \

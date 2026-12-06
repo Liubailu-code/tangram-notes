@@ -36,13 +36,16 @@ class ComposeTests(unittest.TestCase):
         ports = {name: item["ports"] for name, item in services.items() if "ports" in item}
         self.assertEqual(ports, {
             "napcat": ["127.0.0.1:6099:6099"], "astrbot": ["127.0.0.1:6185:6185"],
-            "siyuan": ["127.0.0.1:6806:6806"], "agent-api": ["127.0.0.1:8000:8000"],
+            "local-ingress": ["127.0.0.1:8000:8000", "127.0.0.1:6806:6806"],
         })
         self.assertEqual(networks["napcat"] & networks["astrbot"], {"im_bus_net"})
         for isolated in ("napcat", "astrbot", "media"):
             for protected in ("postgres", "redis", "siyuan"):
                 self.assertFalse(networks[isolated] & networks[protected])
         self.assertEqual(networks["media"] & networks["agent-worker"], {"media_rpc_net"})
+        self.assertEqual(networks["local-ingress"] & networks["siyuan"], {"siyuan_ingress_net"})
+        self.assertEqual(networks["local-ingress"] & networks["agent-api"], {"api_ingress_net"})
+        self.assertFalse(networks["local-ingress"] & networks["postgres"])
         for service in ("agent-api", "postgres", "redis", "siyuan"):
             self.assertTrue(all(compose["networks"][n]["internal"] for n in networks[service]))
         for network, config in compose["networks"].items():

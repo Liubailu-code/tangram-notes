@@ -10,16 +10,17 @@
 | `agent_rpc_net` | AstrBot、API、Worker | 8000 收录、8129 回执；回执监听不对宿主机发布 |
 | `data_net` | API、Worker、PostgreSQL、Redis、思源 | API 无公网出站；数据库和 Redis 均不发布端口 |
 | `media_rpc_net` | Worker、Media | 视频处理不持有思源、数据库或模型供应商密钥 |
+| `api_ingress_net`、`siyuan_ingress_net` | 本地入口代理分别连接 API 与思源 | 宿主机由代理发布 8000 和 6806，均仅监听回环 |
 | 独立出网网络 | NapCat、AstrBot、Worker、Media 各自一张 | 不通过共享出网网段串联服务；思源默认无出网 |
 
-前四个网络为 Docker 内部桥接网络。桥接隔离不是单向 ACL；同网段容器可互相发起连接，AstrBot 是需要信任的跨网关服务。宿主机防火墙还应禁止公网访问容器原生端口，限制容器访问管理内网、云元数据和宿主机服务。不要挂载 Docker socket，不要安装未经审查的 AstrBot 插件。NapCat 使用非官方 QQ 协议，默认不启动。
+业务和入口连接使用 Docker 内部桥接网络；代理另使用无其他容器的 `local_edge_net` 发布回环端口，不挂数据网络。桥接隔离不是单向 ACL；同网段容器可互相发起连接，AstrBot 和本地入口代理是需要信任的跨网关服务。宿主机防火墙还应禁止公网访问容器原生端口，限制容器访问管理内网、云元数据和宿主机服务。不要挂载 Docker socket，不要安装未经审查的 AstrBot 插件。NapCat 使用非官方 QQ 协议，默认不启动。
 
 ## 首次启动
 
 1. 在 Linux 主机安装 Docker Engine 28+ 与 Compose v2。普通收录可只启动核心栈；若开启全部可选服务，尤其 CPU 转写，预留额外内存和磁盘。
 2. 按 `.env.example` 配置 `.env`，设为权限 `0600`。每个密钥分别用 `openssl rand -hex 32` 生成；不要复用，也不要将文件提交。设置 `PUID` / `PGID` 为运行数据目录的用户和组。
 3. 创建 `data/siyuan/workspace`、`data/{postgres,redis}`；开启 IM 时再建 `data/astrbot/plugins`、`data/napcat/{qq,config}`。按 `PUID:PGID` 设置思源、NapCat 目录属主，避免递归处理旧 Tangram 数据目录。PostgreSQL 和 Redis 按各自镜像的入口脚本管理目录权限。
-4. 运行 `docker compose config --quiet`，再运行 `docker compose up -d postgres redis siyuan`。通过 `ssh -L 6806:127.0.0.1:6806 user@server` 访问思源，输入锁屏密码，创建并打开独立收件箱笔记本。在「设置 → 关于」取得 API Token，调用 `POST /api/notebook/lsNotebooks`（请求头 `Authorization: Token …`），回填 `SIYUAN_API_TOKEN` 和 `SIYUAN_DEFAULT_NOTEBOOK_ID`。
+4. 运行 `docker compose config --quiet`，再运行 `docker compose up -d postgres redis siyuan local-ingress`。通过 `ssh -L 6806:127.0.0.1:6806 user@server` 访问思源，输入锁屏密码，创建并打开独立收件箱笔记本。在「设置 → 关于」取得 API Token，调用 `POST /api/notebook/lsNotebooks`（请求头 `Authorization: Token …`），回填 `SIYUAN_API_TOKEN` 和 `SIYUAN_DEFAULT_NOTEBOOK_ID`。
 5. 运行 `docker compose up -d --build agent-api agent-worker`，再查看 `docker compose ps` 与 `docker compose logs agent-api agent-worker`。需要视频处理时，将 `MEDIA_ENABLED=1` 并运行 `docker compose --profile media up -d --build agent-worker media`。
 
 首次转写会下载 Whisper 模型，缓存在命名卷 `media_models`；默认 CPU INT8 small。视频目前支持 B 站公开单视频及 `b23.tv` 分享链接，有字幕时优先用字幕，否则转写音轨。时长未知、直播或超过上限时不下载；不可获取时只保存链接并标注。暂不处理视频关键帧、付费视频或私有链接。开启 LLM/VLM 后，相关文本或截图会发送到配置的 HTTPS 供应商；全部留空仍能保存内容。

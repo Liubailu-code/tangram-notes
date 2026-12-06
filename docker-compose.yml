@@ -23,6 +23,20 @@ x-store-env: &store-env
   REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
 
 services:
+  local-ingress:
+    <<: *service
+    image: ${INGRESS_IMAGE:-nginx:1.28-alpine}
+    entrypoint: [nginx, -g, "daemon off;"]
+    user: "101:101"
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp:size=64m,uid=101,gid=101,mode=0700]
+    mem_limit: 128m
+    ports: ["127.0.0.1:8000:8000", "127.0.0.1:6806:6806"]
+    volumes:
+      - ./deploy/nginx/local-ingress.conf:/etc/nginx/nginx.conf:ro
+    networks: [api_ingress_net, siyuan_ingress_net, local_edge_net]
+
   napcat:
     <<: *service
     profiles: [qq]
@@ -65,7 +79,6 @@ services:
       <<: *store-env
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN}
       GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-}
-    ports: ["127.0.0.1:8000:8000"]
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_started}
@@ -74,7 +87,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    networks: [agent_rpc_net, data_net]
+    networks: [agent_rpc_net, data_net, api_ingress_net]
 
   agent-worker:
     <<: *agent
@@ -126,10 +139,9 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
-    ports: ["127.0.0.1:6806:6806"]
     volumes:
       - ./data/siyuan/workspace:/siyuan/workspace
-    networks: [data_net]
+    networks: [data_net, siyuan_ingress_net]
 
   postgres:
     <<: *service
@@ -169,6 +181,9 @@ networks:
   agent_rpc_net: {internal: true}
   data_net: {internal: true}
   media_rpc_net: {internal: true}
+  api_ingress_net: {internal: true}
+  siyuan_ingress_net: {internal: true}
+  local_edge_net: {}
   napcat_egress_net: {}
   astrbot_egress_net: {}
   worker_egress_net: {}
