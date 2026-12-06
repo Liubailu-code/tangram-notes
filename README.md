@@ -1,4 +1,11 @@
-# Tangram Notes
+# Tangram Notes / Note Agent
+
+新部署框架使用 Compose 运行异步收录服务：手机快捷指令或 AstrBot 提交内容，FastAPI 持久化任务，Worker 整理文本、截图和可选的 B 站转写，再写入思源笔记。
+
+- [新栈部署与联调](docs/note-agent-stack.md) · [Compose 配置](docker-compose.yml) · [环境变量模板](.env.example)
+- 历史 Tangram 工作区仍在 `app/`，可独立运行。新栈不会自动迁移或替换现有 SQLite 数据。
+
+## 原 Tangram 工作区
 
 本地优先的笔记工具：先保存原始图文，再整理、归类和复习。当前运行时是 React、Node.js 22 与 SQLite；Tauri/Rust 相关内容是早期架构规划。
 

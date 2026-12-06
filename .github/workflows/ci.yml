@@ -10,6 +10,55 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  note-agent:
+    name: Note Agent / Compose and PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: note_agent
+          POSTGRES_USER: note_agent
+          POSTGRES_PASSWORD: fixture-pg-password
+        ports: ["5432/tcp"]
+        options: --health-cmd "pg_isready -U note_agent -d note_agent" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      POSTGRES_DB: note_agent
+      POSTGRES_USER: note_agent
+      POSTGRES_PASSWORD: fixture-pg-password
+      REDIS_PASSWORD: fixture-redis-password
+      INTERNAL_API_TOKEN: fixture-only-ingest-token-0123456789
+      SIYUAN_ACCESS_AUTH_CODE: fixture-siyuan-access
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+      - run: docker compose --profile '*' config --quiet
+      - run: pip install -r agent/requirements.txt PyYAML
+      - name: Capture API, isolation, lease recovery and note writing
+        env:
+          PYTHONPATH: agent
+          TEST_POSTGRES: '1'
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: python -m unittest discover -s agent/tests -v
+      - run: python -m compileall -q integrations
+      - name: Compose API stays available with Redis stopped
+        run: |
+          docker compose up --build --wait --wait-timeout 120 agent-api
+          docker compose stop redis
+          curl --fail --silent --show-error http://127.0.0.1:8000/healthz
+          curl --fail --silent --show-error http://127.0.0.1:8000/api/v1/ingest \
+            -H "X-Internal-Token: $INTERNAL_API_TOKEN" -H 'Content-Type: application/json' \
+            -d '{"text":"CI durable acceptance without Redis"}'
+      - name: Compose logs
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop isolated Compose stack
+        if: always()
+        run: docker compose down
   server:
     name: Server / Windows / Node 22
     runs-on: windows-latest

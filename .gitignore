@@ -30,3 +30,5 @@
 *.zip
 # Local inspection and generated SSR bundles
 app/.tmp-*
+**/__pycache__/
+/.venv/
