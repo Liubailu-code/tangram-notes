@@ -40,7 +40,8 @@ services:
   napcat:
     <<: *service
     profiles: [qq]
-    image: ${NAPCAT_IMAGE:-mlikiowa/napcat-docker:v4.18.42}
+    image: ${NAPCAT_IMAGE:-note-agent-napcat:local}
+    pull_policy: never
     mem_limit: 1536m
     environment:
       TZ: ${TZ:-Asia/Shanghai}

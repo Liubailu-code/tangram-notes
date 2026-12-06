@@ -39,6 +39,7 @@ class ComposeTests(unittest.TestCase):
             "local-ingress": ["127.0.0.1:8000:8000", "127.0.0.1:6806:6806"],
         })
         self.assertEqual(networks["napcat"] & networks["astrbot"], {"im_bus_net"})
+        self.assertEqual(services["napcat"]["pull_policy"], "never")
         for isolated in ("napcat", "astrbot", "media"):
             for protected in ("postgres", "redis", "siyuan"):
                 self.assertFalse(networks[isolated] & networks[protected])

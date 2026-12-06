@@ -28,7 +28,7 @@
 ## IM 与 HTTPS
 
 - 飞书或企业微信：执行 `docker compose --profile im up -d astrbot`，通过 SSH 转发 6185 登录并改密。在 AstrBot 添加飞书长连接或企微自建应用，启用自带的收录插件。将允许收录的账号配置为 `适配器实例ID:平台发送者ID` 的逗号分隔列表，同时设置独立的 `GATEWAY_API_TOKEN` 和 `ASTRBOT_CALLBACK_TOKEN`，再执行 `docker compose --profile im up -d astrbot agent-api agent-worker` 应用修改。只收录白名单私聊中的截图、B 站链接和 `收录 内容`；不会主动抓取消息里的图片 URL，只接受已由 AstrBot 保存到临时目录的附件。
-- QQ（可选）：额外启用 `qq` profile。通过 SSH 转发 6099 查阅 NapCat WebUI 并扫码。AstrBot 设置 OneBot v11 反向 WS 的 6199 端口，在 NapCat 指向 `ws://astrbot:6199/ws` 并使用一致的随机连接 Token。不要对公网代理 6099 或 6199。
+- QQ（可选）：蓝图中的 `mlikiowa/napcat-docker` 目前无法从 [Docker Hub](https://hub.docker.com/r/mlikiowa/napcat-docker) 拉取。本栈不自动使用第三方镜像；先取得并审查兼容的 NapCat 镜像，预拉取后用 `NAPCAT_IMAGE` 指定固定版本或摘要，也可将审查过的本地构建标记为 `note-agent-napcat:local`。再运行 `docker compose --profile im --profile qq up -d astrbot napcat`。通过 SSH 转发 6099 查阅 NapCat WebUI 并扫码。AstrBot 设置 OneBot v11 反向 WS 的 6199 端口，在 NapCat 指向 `ws://astrbot:6199/ws` 并使用一致的随机连接 Token。不要对公网代理 6099 或 6199。
 - 手机快捷指令：可按 [Nginx 样例](../deploy/nginx/note-agent.conf.example) 仅发布 HTTPS 的 `POST /api/v1/ingest`，并限制来源速率、请求体和连接时间；管理台默认走 SSH/VPN。企微启用 [AstrBot 统一 Webhook](https://docs.astrbot.app/en/use/unified-webhook.html)，只将平台生成的回调路径转发到 6185，不代理 AstrBot 管理台或插件回执端口。
 
 ## 验收与维护
