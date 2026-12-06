@@ -40,6 +40,9 @@ class _MarkdownNotes:
     async def reorganize(self, key, *, path=None, merge_into=None):
         return await self.sink.reorganize(key, path=path, merge_into=merge_into)
 
+    async def health_check(self):
+        return await self.sink.health_check()
+
     async def asset(self, image):
         digest = __import__("hashlib").sha256(image).hexdigest()
         return await self.sink.upload_asset(image, f"capture-{digest}.jpg")
@@ -59,6 +62,7 @@ class _LiteRuntime:
         self.store = SQLiteJobStore(database, spool=spool)
         self.client: httpx.AsyncClient | None = None
         self.task: asyncio.Task | None = None
+        self.notes = None
         self.configured = False
 
     async def start(self):
@@ -83,6 +87,7 @@ class _LiteRuntime:
                            os.getenv("SIYUAN_DEFAULT_NOTEBOOK_ID", ""))
         else:
             notes = _MarkdownNotes(MarkdownVaultSink(_path("MARKDOWN_VAULT_PATH", "data/vault")))
+        self.notes = notes
         llm, vlm = Model(self.client, "LLM"), Model(self.client, "VLM")
         media_enabled = os.getenv("MEDIA_ENABLED", "0") == "1"
         while True:
@@ -159,6 +164,22 @@ async def setup():
     return {"configured": bool(_token("INTERNAL_API_TOKEN")),
             "sink": os.getenv("NOTE_SINK", "markdown_vault"),
             "vault": os.getenv("MARKDOWN_VAULT_PATH", "data/vault")}
+
+
+@app.post("/setup/check")
+async def setup_check():
+    if runtime.notes is None:
+        raise HTTPException(503, "worker is starting")
+    try:
+        return await runtime.notes.health_check()
+    except Exception:
+        raise HTTPException(503, "sink unavailable") from None
+
+
+@app.get("/dashboard")
+async def dashboard(request: Request, limit: int = 20):
+    _scope(request)
+    return {"items": await runtime.store.list_recent(limit)}
 
 
 @app.post("/api/v1/ingest", status_code=202)

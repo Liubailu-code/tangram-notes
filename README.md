@@ -34,6 +34,8 @@ Markdown Sink 写入 Obsidian/Logseq 兼容的 Frontmatter 和 FTS5 索引。可
 启用模型后，整理器会输出结构化标题、目录、标签、摘要和 Markdown 正文，并根据
 目标 Sink 的已有目录/标签约束结果；低置信度内容回退到 `Inbox`。AstrBot 私聊中
 可用 `/status` 查看最近任务，`/move 目录` 请求移动，`/split` 或 `/merge` 记录批次修正。
+HTTP API 还提供受鉴权保护的 `/setup`、`/setup/check` 和 `/dashboard`，用于检查 Sink
+连通性与查看最近任务。
 
 ## 为什么做这个项目
 
@@ -265,6 +267,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 | AI 模型（可选） | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | 否 | OpenAI 兼容 HTTPS 文本摘要接口（全部留空即关闭） |
 | AI 模型（可选） | `VLM_BASE_URL`, `VLM_API_KEY`, `VLM_MODEL` | 否 | OpenAI 兼容 HTTPS 视觉识别接口（全部留空即关闭） |
 | 网页剪藏 | `WEB_CLIPPER_ENABLED` | 否 | 安全抓取 HTTPS 普通网页正文；默认开启，失败时保留原链接素材 |
+| 云端转写（可选） | `ASR_BASE_URL`, `ASR_API_KEY`, `ASR_MODEL` | 否 | OpenAI Audio-compatible HTTPS 转写；留空时继续使用本地 media/字幕路径 |
 
 ---
 

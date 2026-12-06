@@ -243,6 +243,17 @@ class SQLiteJobStore:
         async with self._lock:
             return await asyncio.to_thread(self._get_sync, job_id)
 
+    def _recent_sync(self, limit: int) -> list[dict[str, Any]]:
+        rows = self._open().execute("""SELECT id,state,document_id,document_title,document_path,
+            document_tags,group_count,warning,error,created_at FROM capture_batches
+            ORDER BY created_at DESC LIMIT ?""", (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    async def list_recent(self, limit: int = 20) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 100))
+        async with self._lock:
+            return await asyncio.to_thread(self._recent_sync, limit)
+
     def _command_sync(self, job_id: str, command_name: str, path: str | None):
         if command_name not in {"split", "merge", "move"}:
             raise ValueError("unsupported command")

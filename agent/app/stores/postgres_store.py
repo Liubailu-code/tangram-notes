@@ -38,6 +38,12 @@ class PostgresJobStore:
     async def claim_notice(self):
         return await _legacy().claim_notice(self.pool)
 
+    async def list_recent(self, limit: int = 20):
+        limit = max(1, min(int(limit), 100))
+        return await self.pool.fetch("""SELECT id,state,document_id,document_title,document_path,
+            document_tags,group_count,warning,error,created_at FROM capture_jobs
+            ORDER BY created_at DESC LIMIT $1""", limit)
+
     async def wake(self):
         if self.redis is not None:
             await _legacy().wake(self.redis)

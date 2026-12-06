@@ -70,6 +70,10 @@ class SiYuan:
         except (httpx.HTTPError, KeyError, TypeError, ValueError):
             raise ProcessingError("siyuan_unavailable") from None
 
+    async def health_check(self):
+        await self.call("system/version", json={})
+        return {"ok": True, "type": "siyuan", "base_url": self.base_url}
+
     def path_for(self, job):
         note_path = str(job.get("note_path") or "Inbox").strip("/") or "Inbox"
         return f"/{note_path}/{job['created_at']:%Y-%m-%d} {job['id']}"

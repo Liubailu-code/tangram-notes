@@ -4,9 +4,43 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import re
+from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 import httpx
+
+
+class _ReadableText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.title: list[str] = []
+        self._skip = 0
+        self._in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() in {"script", "style", "noscript", "svg", "template"}:
+            self._skip += 1
+        elif tag.lower() == "title" and not self._skip:
+            self._in_title = True
+
+    def handle_endtag(self, tag):
+        if tag.lower() in {"script", "style", "noscript", "svg", "template"} and self._skip:
+            self._skip -= 1
+        elif tag.lower() == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        clean = re.sub(r"\s+", " ", data).strip()
+        if not clean:
+            return
+        if self._in_title:
+            self.title.append(clean)
+        else:
+            self.parts.append(clean)
 
 
 def _public(host: str) -> bool:
@@ -30,7 +64,11 @@ async def clip(url: str, *, client: httpx.AsyncClient | None = None) -> str:
     try:
         response = await client.get(url)
         response.raise_for_status()
-        return response.text[:200_000]
+        parser = _ReadableText()
+        parser.feed(response.text)
+        title = " ".join(parser.title).strip()
+        body = "\n\n".join(parser.parts)
+        return (f"# {title}\n\n" if title else "") + body[:200_000]
     finally:
         if owned:
             await client.aclose()

@@ -54,6 +54,32 @@ async def health():
     return {"status": "ok"}
 
 
+@app.get("/dashboard")
+async def dashboard(request: Request, limit: int = 20):
+    scope(request)
+    limit = max(1, min(limit, 100))
+    rows = await app.state.pool.fetch("""SELECT id,state,document_id,document_title,document_path,
+        document_tags,group_count,warning,error,created_at FROM capture_jobs
+        ORDER BY created_at DESC LIMIT $1""", limit)
+    return {"items": [dict(row) for row in rows]}
+
+
+@app.get("/setup")
+async def setup():
+    return {"configured": bool(os.getenv("INTERNAL_API_TOKEN")),
+            "route": "full", "sink": os.getenv("NOTE_SINK", "siyuan"),
+            "siyuan_base_url": os.getenv("SIYUAN_BASE_URL") or "http://siyuan:6806"}
+
+
+@app.post("/setup/check")
+async def setup_check():
+    try:
+        await app.state.pool.fetchval("SELECT 1")
+    except (asyncpg.PostgresError, OSError, TimeoutError):
+        raise HTTPException(503, "storage unavailable") from None
+    return {"ok": True, "storage": "postgres"}
+
+
 @app.post("/api/v1/ingest", status_code=202)
 async def ingest(request: Request):
     gateway = scope(request) == "gateway"
