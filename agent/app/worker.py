@@ -51,9 +51,19 @@ async def main():
                 except (OSError, RedisError):
                     await asyncio.sleep(2)
                 continue
+            payload = {**dict(job), "pool": pool}
             try:
                 async with asyncio.timeout(1740):
-                    doc, warning = await process({**dict(job), "pool": pool}, client, notes, llm, vlm, enabled)
+                    if payload.get("control_command") == "move":
+                        doc = await notes.reorganize(str(payload.get("document_id") or payload["id"]),
+                                                     path=payload.get("control_path"))
+                        payload["note_path"] = payload.get("control_path")
+                        warning = payload.get("warning")
+                    elif payload.get("control_command") in {"split", "merge"}:
+                        doc = payload.get("document_id")
+                        warning = ",".join(filter(None, [payload.get("warning"), "correction_reprocess_required"]))
+                    else:
+                        doc, warning = await process(payload, client, notes, llm, vlm, enabled)
             except ProcessingError as err:
                 LOG.warning("Job %s attempt %s: %s", job["id"], job["attempts"], err)
                 await store.finish(pool, job, error=str(err), retry=err.retry)
@@ -61,7 +71,10 @@ async def main():
                 LOG.warning("Job %s failed in %s", job["id"], type(err).__name__)
                 await store.finish(pool, job, error="processing_error")
             else:
-                await store.finish(pool, job, document=doc, warning=warning)
+                await store.finish(pool, job, document=doc, warning=warning,
+                                   title=payload.get("note_title"), path=payload.get("note_path"),
+                                   tags=payload.get("note_tags"), group_count=payload.get("group_count", 1),
+                                   group_reason=payload.get("group_reason"))
 
 
 if __name__ == "__main__":

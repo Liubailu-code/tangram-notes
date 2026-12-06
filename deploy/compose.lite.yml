@@ -28,6 +28,7 @@ services:
       VLM_MODEL: ${VLM_MODEL:-}
       SQLITE_PATH: /data/agent.sqlite3
       ASSET_SPOOL_PATH: /data/spool
+      WEB_CLIPPER_ENABLED: ${WEB_CLIPPER_ENABLED:-1}
     volumes:
       - ../data/agent-lite:/data
       - ${MARKDOWN_VAULT_HOST_PATH:-../data/vault}:/notes

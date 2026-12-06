@@ -31,6 +31,10 @@ Lite 使用 SQLite WAL 保存元数据，图片进入带 TTL 清理的本地 spo
 Markdown Sink 写入 Obsidian/Logseq 兼容的 Frontmatter 和 FTS5 索引。可先运行
 `scripts/setup.sh lite`（Windows 使用 `scripts/setup.ps1 -Route lite`）生成独立密钥。
 
+启用模型后，整理器会输出结构化标题、目录、标签、摘要和 Markdown 正文，并根据
+目标 Sink 的已有目录/标签约束结果；低置信度内容回退到 `Inbox`。AstrBot 私聊中
+可用 `/status` 查看最近任务，`/move 目录` 请求移动，`/split` 或 `/merge` 记录批次修正。
+
 ## 为什么做这个项目
 
 在短视频与信息流时代，高价值的知识越来越碎片化——刷到一条惊艳的 Prompt、一个实用的开源项目、一段干货满满的讲解视频，或是一张值得复盘的观点长图。大多数时候，我们习惯顺手截张图、点个收藏，结果它们便悄无声息地沉睡在手机相册与各个 App 的收藏夹深处，再也没被翻开过。
@@ -260,6 +264,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 | 视频转写（可选） | `MEDIA_ENABLED`, `VIDEO_MAX_DURATION_SEC`, `WHISPER_MODEL_SIZE` | 开启 `media` 时 | 启用视频处理、最大时长（1–3600 秒）及 Whisper 模型规格（默认 `small`） |
 | AI 模型（可选） | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | 否 | OpenAI 兼容 HTTPS 文本摘要接口（全部留空即关闭） |
 | AI 模型（可选） | `VLM_BASE_URL`, `VLM_API_KEY`, `VLM_MODEL` | 否 | OpenAI 兼容 HTTPS 视觉识别接口（全部留空即关闭） |
+| 网页剪藏 | `WEB_CLIPPER_ENABLED` | 否 | 安全抓取 HTTPS 普通网页正文；默认开启，失败时保留原链接素材 |
 
 ---
 

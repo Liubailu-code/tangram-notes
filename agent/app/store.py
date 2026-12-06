@@ -45,6 +45,14 @@ async def initialize(pool):
                 await connection.execute("ALTER TABLE capture_jobs ALTER COLUMN images DROP NOT NULL")
         await connection.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
         await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS image_refs jsonb NOT NULL DEFAULT '[]'::jsonb")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS document_title text")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS document_path text")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS document_tags jsonb NOT NULL DEFAULT '[]'::jsonb")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS group_count integer NOT NULL DEFAULT 1")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS group_reason text")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_command text")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_path text")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_requested_at timestamptz")
 
 
 async def submit(pool, capture):
@@ -76,6 +84,19 @@ async def wake(redis):
             await pipeline.lpush(WAKE_KEY, "1").ltrim(WAKE_KEY, 0, 31).execute()
     except (RedisError, OSError):
         LOG.warning("Redis wake-up unavailable; PostgreSQL polling will recover queued work")
+
+
+async def command(pool, job_id, command_name, path=None):
+    if command_name not in {"split", "merge", "move"}:
+        raise ValueError("unsupported command")
+    row = await pool.fetchrow(
+        """UPDATE capture_jobs SET control_command=$2, control_path=$3,
+                  control_requested_at=now(), state=CASE WHEN state='succeeded' THEN 'queued' ELSE state END,
+                  available_at=now()
+           WHERE id=$1 AND state IN ('queued','running','succeeded')
+           RETURNING id, state, reply_to""", job_id, command_name, path,
+    )
+    return row
 
 
 async def claim(pool):
@@ -113,16 +134,18 @@ async def claim(pool):
         return hydrated
 
 
-async def finish(pool, job, *, document=None, warning=None, error=None, retry=True):
+async def finish(pool, job, *, document=None, warning=None, error=None, retry=True,
+                 title=None, path=None, tags=None, group_count=1, group_reason=None):
     await pool.execute(
-        """UPDATE capture_jobs SET state=$3, document_id=$4, warning=$5, error=$6,
+        """UPDATE capture_jobs SET state=$3, document_id=$4, document_title=$5, document_path=$6,
+             document_tags=$7::jsonb, group_count=$8, group_reason=$9, warning=$10, error=$11,
              lease_until=NULL, lease_id=NULL,
              available_at=now()+attempts*interval '30 seconds',
              notify_after=CASE WHEN reply_to<>'' AND $3 IN ('succeeded','failed') THEN now() END
            WHERE id=$1 AND lease_id=$2""",
         job["id"], job["lease_id"],
         "succeeded" if error is None else "queued" if retry and job["attempts"] < 3 else "failed",
-        document, warning, error,
+        document, title, path, json.dumps(list(tags or ())), group_count, group_reason, warning, error,
     )
 
 
@@ -135,5 +158,6 @@ async def claim_notice(pool):
            UPDATE capture_jobs AS j SET notify_attempts=j.notify_attempts+1,
              notify_after=now()+interval '2 minutes'*(j.notify_attempts+1)
            FROM next WHERE j.id=next.id
-           RETURNING j.id, j.state, j.reply_to, j.warning"""
+           RETURNING j.id, j.state, j.reply_to, j.warning, j.document_title, j.document_path,
+                     j.document_tags, j.group_count, j.group_reason"""
     )

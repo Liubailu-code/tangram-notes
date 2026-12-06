@@ -75,9 +75,32 @@ async def ingest(request: Request):
 async def status(job_id: UUID, request: Request):
     gateway = scope(request) == "gateway"
     row = await app.state.pool.fetchrow(
-        """SELECT id, state, attempts, document_id, warning, error FROM capture_jobs
+        """SELECT id, state, attempts, document_id, document_title, document_path,
+                  document_tags, group_count, group_reason, warning, error FROM capture_jobs
            WHERE id=$1 AND (reply_to <> '')=$2""", job_id, gateway,
     )
     if not row:
         raise HTTPException(404, "job not found")
     return dict(row)
+
+
+@app.post("/api/v1/jobs/{job_id}/command", status_code=202)
+async def command(job_id: UUID, request: Request):
+    gateway = scope(request) == "gateway"
+    try:
+        payload = await request.json()
+        command_name = str(payload.get("command", "")).lower()
+        path = str(payload.get("path", "")).strip() or None
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(422, "invalid command payload") from None
+    if command_name not in {"split", "merge", "move"}:
+        raise HTTPException(422, "unsupported command")
+    if command_name == "move" and (not path or len(path) > 256 or ".." in path):
+        raise HTTPException(422, "invalid destination path")
+    owner = await app.state.pool.fetchval("SELECT (reply_to <> '') FROM capture_jobs WHERE id=$1", job_id)
+    if owner is None or bool(owner) != gateway:
+        raise HTTPException(404, "job not found")
+    row = await store.command(app.state.pool, job_id, command_name, path)
+    if not row:
+        raise HTTPException(409, "job is no longer editable")
+    return {"id": str(row["id"]), "state": row["state"], "command": command_name}

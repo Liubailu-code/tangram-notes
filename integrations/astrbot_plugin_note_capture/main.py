@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hmac
+import json
 import os
 import re
 import secrets
@@ -52,6 +53,7 @@ class NoteCapture(Star):
         self.runner = None
         self.received = deque(maxlen=256)
         self.receiving = set()
+        self.last_jobs = {}
 
     async def initialize(self):
         if min(len(self.gateway), len(self.callback)) < 32 or self.gateway == self.callback:
@@ -92,7 +94,30 @@ class NoteCapture(Star):
             return web.json_response({"ok": True})
         if job_id in self.receiving:
             raise web.HTTPServiceUnavailable()
-        message = "已写入思源笔记。" if state == "succeeded" else "收录处理失败，请检查服务日志。"
+        if state == "succeeded":
+            title = str(data.get("document_title") or "")
+            path = str(data.get("document_path") or "Inbox")
+            tags = data.get("document_tags") or []
+            if isinstance(tags, str):
+                try:
+                    tags = json.loads(tags)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    tags = []
+            tag_text = "、".join(str(tag) for tag in tags[:6]) if isinstance(tags, list) else ""
+            message = "已写入笔记。"
+            if title:
+                message += f"《{title}》"
+            message += f"\n路径：/{path}"
+            if tag_text:
+                message += f"\n标签：{tag_text}"
+            groups = data.get("group_count")
+            try:
+                if groups and int(groups) > 1:
+                    message += f"\n已拆分为 {groups} 篇。"
+            except (TypeError, ValueError):
+                pass
+        else:
+            message = "收录处理失败，请检查服务日志。"
         if state == "succeeded" and data.get("warning"):
             message += " 部分分析未完成，已在笔记里标注。"
         self.receiving.add(job_id)
@@ -130,7 +155,36 @@ class NoteCapture(Star):
         if control:
             event.should_call_llm(False)
             event.stop_event()
-            yield event.plain_result("该控制指令将在下一版启用；当前批次请继续使用 /收录。")
+            job_id = self.last_jobs.get(origin)
+            if not job_id:
+                yield event.plain_result("当前会话还没有可操作的收录任务。")
+                return
+            command_name = control[1].lower()
+            path = text[control.end():].strip() or None
+            if command_name == "move" and (not path or ".." in path or len(path) > 256):
+                yield event.plain_result("目录格式无效，请使用 /move 目录名。")
+                return
+            try:
+                async with asyncio.timeout(8):
+                    if command_name == "status":
+                        async with self.session.get(
+                                f"http://agent-api:8000/api/v1/jobs/{job_id}",
+                                headers={"X-Internal-Token": self.gateway}) as response:
+                            response.raise_for_status()
+                            status = await response.json()
+                        yield event.plain_result(
+                            f"状态：{status.get('state', 'unknown')}\n"
+                            f"标题：{status.get('document_title') or '处理中'}\n"
+                            f"路径：/{status.get('document_path') or 'Inbox'}")
+                    else:
+                        async with self.session.post(
+                                f"http://agent-api:8000/api/v1/jobs/{job_id}/command",
+                                headers={"X-Internal-Token": self.gateway},
+                                json={"command": command_name, "path": path}) as response:
+                            response.raise_for_status()
+                        yield event.plain_result("已记录修正指令，后台将重新整理当前笔记。")
+            except (ClientError, TimeoutError, ValueError):
+                yield event.plain_result("修正指令暂未提交成功，请稍后重试。")
             return
         components = [part for part in event.get_messages() if isinstance(part, Image)]
         command = re.match(r"^/?收录(?:\s+|[：:]\s*|$)", text)
@@ -166,9 +220,11 @@ class NoteCapture(Star):
             yield event.plain_result("未能确认收录，请稍后重试。")
             return
         if result["duplicate"]:
+            self.last_jobs[origin] = result["id"]
             descriptions = {
                 "succeeded": "已写入思源笔记", "queued": "已排队", "running": "正在处理", "failed": "上次处理失败",
             }
             yield event.plain_result(f"已收录过：{descriptions.get(result['state'], '已登记')}。")
         else:
+            self.last_jobs[origin] = result["id"]
             yield event.plain_result("已接收，后台处理中。")

@@ -31,13 +31,23 @@ class _MarkdownNotes:
     async def existing(self, job):
         return await self.sink.find_capture(str(job["id"]))
 
+    async def list_taxonomy(self):
+        return await self.sink.list_taxonomy()
+
+    async def search_related(self, query, k=2):
+        return await self.sink.search_related(query, k)
+
+    async def reorganize(self, key, *, path=None, merge_into=None):
+        return await self.sink.reorganize(key, path=path, merge_into=merge_into)
+
     async def asset(self, image):
         digest = __import__("hashlib").sha256(image).hexdigest()
         return await self.sink.upload_asset(image, f"capture-{digest}.jpg")
 
     async def create(self, job, markdown):
-        note = Note(title=f"Capture {job['created_at']:%Y-%m-%d %H%M}", markdown=markdown,
-                    capture_id=str(job["id"]), path="Inbox")
+        note = Note(title=job.get("note_title") or f"Capture {job['created_at']:%Y-%m-%d %H%M}",
+                    markdown=markdown, capture_id=str(job["id"]),
+                    path=job.get("note_path") or "Inbox", tags=tuple(job.get("note_tags") or ()))
         return await self.sink.upsert_note(note, str(job["id"]))
 
 
@@ -87,13 +97,24 @@ class _LiteRuntime:
             resolved["pool"] = None
             try:
                 async with asyncio.timeout(1740):
-                    document, warning = await process(resolved, self.client, notes, llm, vlm, media_enabled)
+                    if resolved.get("control_command") == "move":
+                        document = await notes.reorganize(str(resolved["id"]), path=resolved.get("control_path"))
+                        resolved["note_path"] = resolved.get("control_path")
+                        warning = resolved.get("warning")
+                    elif resolved.get("control_command") in {"split", "merge"}:
+                        document = resolved.get("document_id")
+                        warning = ",".join(filter(None, [resolved.get("warning"), "correction_reprocess_required"]))
+                    else:
+                        document, warning = await process(resolved, self.client, notes, llm, vlm, media_enabled)
             except ProcessingError as error:
                 await self.store.finish(job, error=str(error), retry=error.retry)
             except Exception:
                 await self.store.finish(job, error="processing_error")
             else:
-                await self.store.finish(job, document=document, warning=warning)
+                await self.store.finish(job, document=document, warning=warning,
+                                        title=resolved.get("note_title"), path=resolved.get("note_path"),
+                                        tags=resolved.get("note_tags"), group_count=resolved.get("group_count", 1),
+                                        group_reason=resolved.get("group_reason"))
 
 
 runtime = _LiteRuntime()
@@ -154,4 +175,28 @@ async def status(job_id: UUID, request: Request):
     row = await runtime.store.get(str(job_id))
     if not row or bool(row.get("reply_to")) != gateway:
         raise HTTPException(404, "job not found")
-    return {key: row.get(key) for key in ("id", "state", "attempts", "document_id", "warning", "error")}
+    return {key: row.get(key) for key in ("id", "state", "attempts", "document_id", "document_title",
+                                         "document_path", "document_tags", "group_count", "group_reason",
+                                         "warning", "error")}
+
+
+@app.post("/api/v1/jobs/{job_id}/command", status_code=202)
+async def command(job_id: UUID, request: Request):
+    gateway = _scope(request) == "gateway"
+    try:
+        payload = await request.json()
+        command_name = str(payload.get("command", "")).lower()
+        path = str(payload.get("path", "")).strip() or None
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(422, "invalid command payload") from None
+    if command_name not in {"split", "merge", "move"}:
+        raise HTTPException(422, "unsupported command")
+    if command_name == "move" and (not path or len(path) > 256 or ".." in path):
+        raise HTTPException(422, "invalid destination path")
+    row = await runtime.store.get(str(job_id))
+    if not row or bool(row.get("reply_to")) != gateway:
+        raise HTTPException(404, "job not found")
+    updated = await runtime.store.command(str(job_id), command_name, path)
+    if not updated:
+        raise HTTPException(409, "job is no longer editable")
+    return {"id": str(updated["id"]), "state": updated["state"], "command": command_name}
