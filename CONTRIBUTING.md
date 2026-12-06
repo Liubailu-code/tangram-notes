@@ -1,20 +1,17 @@
-# 维护约定
+# 贡献与验证
 
-1. 为可复现的问题或明确功能建立 Issue，写清触发条件、期望结果与验收方式。既有功能导入使用 provenance:import，真实新改动使用 type:maintenance、type:bug 或 type:feature。
-2. 从 main 新建短期分支。一项可独立审查的改动对应一个 PR；提交描述实际变更，正文使用 Closes #编号关联 Issue。
-3. 在 app/ 中 npm ci，运行与变更相关的检查；界面改动还需类型检查、构建和浏览器回归。测试只使用独立临时数据库和本地模拟接口。
-4. 在 PR 中记录验证结果和未验证边界。CI 通过后使用 merge commit 合并，保留分支提交与 PR 关系；无需为制造样本故意失败、伪造评审或添加虚假贡献者。
+从 `main` 创建分支，在 PR 中说明变更、验证结果及未验证的环境。不要提交笔记、附件、数据库、备份、会话令牌或运行用的 `.env`；示例配置只使用占位符。
 
-## 测试入口
+## 本地测试
 
-- npm run test:server：SQLite/HTTP、重启、飞书消息和菜单、处理与备份。
-- npm run build：TypeScript 检查与 Vite 构建。
-- npm run test:ui、npm run test:agent、npm run test:processing-ui：真实无头浏览器与本地模拟模型接口。
+需要 Python 3.12。在仓库根目录安装 `agent/requirements.txt` 和测试依赖 PyYAML。测试使用模拟的思源及 HTTP 服务，不访问真实 IM 账号或模型。
 
-首次运行浏览器回归可先执行 npx playwright install chromium。Linux 需要浏览器系统依赖时使用 npx playwright install --with-deps chromium。
+```bash
+python -m pip install -r agent/requirements.txt PyYAML
+PYTHONPATH=agent python -m unittest discover -s agent/tests -v
+python scripts/repository_audit.py
+```
 
-浏览器检查可用 TANGRAM_BROWSER_EXECUTABLE 指定已安装的 Chrome/Chromium；未指定时 Windows 优先使用系统 Chrome，其余使用 Playwright 安装的 Chromium。CI 安装测试浏览器。Windows 专属 OCR 测试由 Windows runner 承担。
+在 PowerShell 中，先执行 `$env:PYTHONPATH = 'agent'`，再执行测试命令。
 
-## 数据边界
-
-不提交 data/、backups/、.tmp/、数据库、配置密钥或用户图片。模型/飞书配置通过交互向导或本地设置写入；日志和测试附件也可能包含用户内容，应先核对再分享。导出 GitHub 私有仓库记录同样受仓库访问权限约束。
+CI 会额外在隔离的 PostgreSQL 上验证去重与租约恢复，检查 Compose 配置，启动核心服务并验证 Redis 停止后仍可收录。生产部署步骤见 [部署与联调手册](docs/note-agent-stack.md)。

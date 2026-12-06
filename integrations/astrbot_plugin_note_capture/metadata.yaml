@@ -1,0 +1,6 @@
+name: astrbot_plugin_note_capture
+display_name: Note Capture
+desc: Forward private captures to the Note Agent stack.
+version: v1.0.0
+author: Note Agent
+repo: https://github.com/Liubailu-code/tangram-notes

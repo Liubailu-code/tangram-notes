@@ -1,0 +1,223 @@
+import asyncio
+import base64
+import io
+import json
+import os
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+import yaml
+from PIL import Image
+
+from app import store
+from app.contracts import MAX_BODY, Capture, prepare, video_url
+from app.main import app
+from app.media import allowed_host, public_address, transcribe_video
+from app.processing import Model, ProcessingError, SiYuan, literal, process
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def png():
+    with io.BytesIO() as out:
+        Image.new("RGB", (12, 8)).save(out, "PNG")
+        return out.getvalue()
+
+
+class ComposeTests(unittest.TestCase):
+    def test_network_members_and_published_ports(self):
+        compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+        services = compose["services"]
+        networks = {name: set(item["networks"]) for name, item in services.items()}
+        ports = {name: item["ports"] for name, item in services.items() if "ports" in item}
+        self.assertEqual(ports, {
+            "napcat": ["127.0.0.1:6099:6099"], "astrbot": ["127.0.0.1:6185:6185"],
+            "local-ingress": ["127.0.0.1:8000:8000", "127.0.0.1:6806:6806"],
+        })
+        self.assertEqual(networks["napcat"] & networks["astrbot"], {"im_bus_net"})
+        self.assertEqual(services["napcat"]["pull_policy"], "never")
+        for isolated in ("napcat", "astrbot", "media"):
+            for protected in ("postgres", "redis", "siyuan"):
+                self.assertFalse(networks[isolated] & networks[protected])
+        self.assertEqual(networks["media"] & networks["agent-worker"], {"media_rpc_net"})
+        self.assertEqual(networks["local-ingress"] & networks["siyuan"], {"siyuan_ingress_net"})
+        self.assertEqual(networks["local-ingress"] & networks["agent-api"], {"api_ingress_net"})
+        self.assertFalse(networks["local-ingress"] & networks["postgres"])
+        for service in ("agent-api", "postgres", "redis", "siyuan"):
+            self.assertTrue(all(compose["networks"][n]["internal"] for n in networks[service]))
+        for network, config in compose["networks"].items():
+            if not config.get("internal"):
+                self.assertEqual(sum(network in values for values in networks.values()), 1)
+        self.assertNotIn("SIYUAN_API_TOKEN", services["agent-api"]["environment"])
+        self.assertNotIn("POSTGRES_PASSWORD", services["media"]["environment"])
+        for name in ("local-ingress", "media"):
+            self.assertEqual(len(services[name]["tmpfs"]), 1)
+            self.assertTrue(services[name]["tmpfs"][0].startswith("/tmp:size="))
+
+
+class ApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        app.state.token = "p" * 40
+        app.state.gateway_token = "g" * 40
+        app.state.pool = AsyncMock()
+        app.state.redis = AsyncMock()
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://example.test")
+        self.headers = {"X-Internal-Token": app.state.token}
+        self.path = "/api/v1/ingest"
+        self.addAsyncCleanup(self.client.aclose)
+
+    async def test_auth_and_callback_scoping(self):
+        bad = await self.client.post(self.path, json={"text": "test"})
+        self.assertEqual(bad.status_code, 401)
+        bad = await self.client.post(
+            self.path, json={"text": "test", "reply_to": "qq:FriendMessage:id"}, headers=self.headers,
+        )
+        self.assertEqual(bad.status_code, 422)
+        for fields in ({}, {"reply_to": "qq:GroupMessage:id"}):
+            bad = await self.client.post(
+                self.path, json={"text": "test", **fields}, headers={"X-Internal-Token": "g" * 40},
+            )
+            self.assertEqual(bad.status_code, 422)
+
+    async def test_accept_image_and_canonicalize_video(self):
+        job_id = uuid4()
+        with patch("app.store.submit", return_value=({"id": job_id, "state": "queued"}, False)) as submit, \
+                patch("app.store.wake") as wake:
+            result = await self.client.post(self.path, headers=self.headers, json={
+                "text": "plain text", "url": "https://bilibili.com/video/BV1xx411c7mD/?utm_source=chat",
+                "images": [base64.b64encode(png()).decode()],
+            })
+            self.assertEqual(result.status_code, 202, result.text)
+            self.assertEqual(result.json(), {"id": str(job_id), "state": "queued", "duplicate": False})
+            _, url, reply_to, images, digest = submit.call_args[0][1]
+            self.assertEqual((url, reply_to, images), ("https://www.bilibili.com/video/BV1xx411c7mD", "", [png()]))
+            self.assertEqual(len(digest), 64)
+            wake.assert_awaited_once()
+
+    async def test_deduplicated_receipt_does_not_signal(self):
+        with patch("app.store.submit", return_value=({"id": uuid4(), "state": "succeeded"}, True)), \
+                patch("app.store.wake") as wake:
+            result = await self.client.post(self.path, json={"text": "test"}, headers=self.headers)
+            self.assertTrue(result.json()["duplicate"])
+            wake.assert_not_awaited()
+
+    async def test_slow_redis_does_not_prevent_receipt(self):
+        async def slow(_):
+            await asyncio.sleep(60)
+
+        with patch("app.store.submit", return_value=({"id": uuid4(), "state": "queued"}, False)), \
+                patch("app.store.wake", side_effect=slow):
+            result = await asyncio.wait_for(
+                self.client.post(self.path, json={"text": "note"}, headers=self.headers), timeout=1,
+            )
+            self.assertEqual(result.status_code, 202)
+
+    async def test_invalid_body_and_streaming_limit(self):
+        async def stream():
+            for _ in range(8):
+                yield b"x" * (MAX_BODY // 7 + 1)
+
+        big = await self.client.post(self.path, content=stream(),
+                                     headers={**self.headers, "Content-Type": "application/json"})
+        self.assertEqual(big.status_code, 413)
+        for body in ({"images": ["?"]}, {"url": "https://example.com/video/x"}, {"extra": "x"}, {}):
+            with self.subTest(body=body):
+                bad = await self.client.post(self.path, json=body, headers=self.headers)
+                self.assertEqual(bad.status_code, 422)
+
+
+class ProcessingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_archive_image_and_resume_document(self):
+        job = {"id": uuid4(), "created_at": datetime.now(UTC), "pool": AsyncMock(),
+               "lease_id": uuid4(), "images": [png()], "original_text": "[untrusted](https://example.test)",
+               "video_url": "https://b23.tv/example", "warning": None}
+        calls = []
+
+        async def reply(request):
+            self.assertTrue(request.url.host == "siyuan")
+            self.assertTrue(request.headers["Authorization"].startswith("Token "))
+            calls.append(request.url.path)
+            if request.url.path.endswith("/putFile"):
+                self.assertIn(b"/data/assets/capture-", await request.aread())
+                data = None
+            elif request.url.path.endswith("/createDocWithMd"):
+                payload = json.loads(await request.aread())
+                self.assertIn(literal(job["original_text"]), payload["markdown"])
+                self.assertIn("assets/capture-", payload["markdown"])
+                self.assertIn("video_processing_disabled", payload["markdown"])
+                data = payload["id"]
+            else:
+                data = [notes.document_id(job)] if len(calls) > 3 else []
+            return httpx.Response(200, json={"code": 0, "data": data})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            notes = SiYuan(client, "fixture", "20261112090001-abcdefg")
+            with patch.dict(os.environ, clear=True):
+                llm, vlm = Model(client, "LLM"), Model(client, "VLM")
+            first = await process(job, client, notes, llm, vlm, False)
+            self.assertEqual(first, (notes.document_id(job), "video_processing_disabled"))
+            again = await process(job, client, notes, llm, vlm, False)
+            self.assertEqual(first[0], again[0])
+            self.assertEqual(sum(path.endswith("/createDocWithMd") for path in calls), 1)
+            job["pool"].execute.assert_awaited_once()
+
+    async def test_invalid_image_never_uploaded(self):
+        notes = AsyncMock()
+        notes.existing.return_value = None
+        job = {"original_text": "", "video_url": "", "images": [b"not an image"]}
+        with self.assertRaises(ProcessingError) as error:
+            await process(job, None, notes, None, None, False)
+        self.assertFalse(error.exception.retry)
+        notes.asset.assert_not_awaited()
+
+    async def test_media_rejects_duration_before_download(self):
+        from fastapi import HTTPException
+
+        fixture = AsyncMock()
+        fixture.return_value.read_bytes = lambda: b'{"duration":3601}'
+        with patch("app.media.command", fixture):
+            with self.assertRaises(HTTPException) as error:
+                await transcribe_video("https://www.bilibili.com/video/BV1xx411c7mD", Path("."), 3600, "small")
+        self.assertEqual(error.exception.status_code, 422)
+        fixture.assert_awaited_once()
+
+    def test_egress_policy(self):
+        self.assertEqual(video_url("https://b23.tv/xYz?from=app"), "https://b23.tv/xYz")
+        for candidate in ("http://b23.tv/a", "https://b23.tv.evil.test/a", "https://x@b23.tv/a",
+                          "https://b23.tv:443/a", "https://bilibili.com/other"):
+            with self.subTest(candidate=candidate), self.assertRaises(ValueError):
+                video_url(candidate)
+        self.assertTrue(allowed_host("cdn.bilivideo.com"))
+        self.assertFalse(allowed_host("evilbilivideo.com"))
+        for address in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "224.1.2.3"):
+            self.assertFalse(public_address(address))
+
+
+@unittest.skipUnless(os.getenv("TEST_POSTGRES") == "1", "requires isolated test PostgreSQL")
+class PostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def test_concurrent_submission_expired_lease_and_callback(self):
+        async with await store.connect() as pool:
+            await store.initialize(pool)
+            capture = prepare(Capture(text=str(uuid4()), reply_to="qq:FriendMessage:fixture"), gateway=True)
+            receipts = await asyncio.gather(*(store.submit(pool, capture) for _ in range(6)))
+            job_id = receipts[0][0]["id"]
+            self.assertEqual({row["id"] for row, _ in receipts}, {job_id})
+            self.assertEqual(sum(not duplicate for _, duplicate in receipts), 1)
+            active = await store.claim(pool)
+            self.assertEqual(active["id"], job_id)
+            self.assertIsNone(await store.claim(pool))
+            await pool.execute("UPDATE capture_jobs SET lease_until=now() WHERE id=$1", job_id)
+            reclaimed = await store.claim(pool)
+            self.assertEqual(reclaimed["id"], job_id)
+            self.assertNotEqual(reclaimed["lease_id"], active["lease_id"])
+            await store.finish(pool, active, document="stale")
+            await store.finish(pool, reclaimed, document="valid", warning="partial")
+            row = await pool.fetchrow("SELECT * FROM capture_jobs WHERE id=$1", job_id)
+            self.assertEqual((row["state"], row["document_id"], row["attempts"]), ("succeeded", "valid", 2))
+            notice = await store.claim_notice(pool)
+            self.assertEqual((notice["id"], notice["warning"]), (job_id, "partial"))
+            self.assertIsNone(await store.claim_notice(pool))

@@ -1,0 +1,194 @@
+name: note-agent-stack
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+x-agent: &agent
+  <<: *service
+  build: {context: ./agent, target: base}
+  image: note-agent-backend:local
+  init: true
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: [/tmp:size=32m]
+
+x-store-env: &store-env
+  POSTGRES_DB: ${POSTGRES_DB:-note_agent}
+  POSTGRES_USER: ${POSTGRES_USER:-note_agent}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+
+services:
+  local-ingress:
+    <<: *service
+    image: ${INGRESS_IMAGE:-nginx:1.28-alpine}
+    entrypoint: [nginx, -g, "daemon off;"]
+    user: "101:101"
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,uid=101,gid=101,mode=0700"]
+    mem_limit: 128m
+    ports: ["127.0.0.1:8000:8000", "127.0.0.1:6806:6806"]
+    volumes:
+      - ./deploy/nginx/local-ingress.conf:/etc/nginx/nginx.conf:ro
+    networks: [api_ingress_net, siyuan_ingress_net, local_edge_net]
+
+  napcat:
+    <<: *service
+    profiles: [qq]
+    image: ${NAPCAT_IMAGE:-note-agent-napcat:local}
+    pull_policy: never
+    mem_limit: 1536m
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      NAPCAT_UID: ${PUID:-1000}
+      NAPCAT_GID: ${PGID:-1000}
+    ports: ["127.0.0.1:6099:6099"]
+    volumes:
+      - ./data/napcat/qq:/app/.config/QQ
+      - ./data/napcat/config:/app/napcat/config
+    networks: [im_bus_net, napcat_egress_net]
+
+  astrbot:
+    <<: *service
+    profiles: [im]
+    image: ${ASTRBOT_IMAGE:-soulter/astrbot:v4.30.3}
+    mem_limit: 1536m
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      DASHBOARD_PORT: "6185"
+      DASHBOARD_HOST: 0.0.0.0
+      ASTRBOT_DASHBOARD_INITIAL_PASSWORD: ${ASTRBOT_INIT_PASSWORD:-}
+      GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-}
+      ASTRBOT_CALLBACK_TOKEN: ${ASTRBOT_CALLBACK_TOKEN:-}
+      ASTRBOT_ALLOWED_SENDERS: ${ASTRBOT_ALLOWED_SENDERS:-}
+    ports: ["127.0.0.1:6185:6185"]
+    volumes:
+      - ./data/astrbot:/AstrBot/data
+      - ./integrations/astrbot_plugin_note_capture:/AstrBot/data/plugins/astrbot_plugin_note_capture:ro
+    networks: [im_bus_net, agent_rpc_net, astrbot_egress_net]
+
+  agent-api:
+    <<: *agent
+    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000", --no-proxy-headers, --limit-concurrency, "32"]
+    mem_limit: 512m
+    environment:
+      <<: *store-env
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN}
+      GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-}
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_started}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [agent_rpc_net, data_net, api_ingress_net]
+
+  agent-worker:
+    <<: *agent
+    command: [python, -m, app.worker]
+    mem_limit: 768m
+    environment:
+      <<: *store-env
+      SIYUAN_API_TOKEN: ${SIYUAN_API_TOKEN:-}
+      SIYUAN_DEFAULT_NOTEBOOK_ID: ${SIYUAN_DEFAULT_NOTEBOOK_ID:-}
+      ASTRBOT_CALLBACK_TOKEN: ${ASTRBOT_CALLBACK_TOKEN:-}
+      MEDIA_ENABLED: ${MEDIA_ENABLED:-0}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      VLM_BASE_URL: ${VLM_BASE_URL:-}
+      VLM_API_KEY: ${VLM_API_KEY:-}
+      VLM_MODEL: ${VLM_MODEL:-}
+    depends_on:
+      agent-api: {condition: service_healthy}
+      siyuan: {condition: service_started}
+    networks: [agent_rpc_net, data_net, media_rpc_net, worker_egress_net]
+
+  media:
+    <<: *service
+    profiles: [media]
+    build: {context: ./agent, target: media}
+    image: note-agent-media:local
+    command: [uvicorn, app.media:app, --host, 0.0.0.0, --port, "8010", --no-proxy-headers, --limit-concurrency, "4"]
+    init: true
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 4096m
+    pids_limit: 128
+    tmpfs: ["/tmp:size=256m,uid=10001,gid=10001,mode=0700"]
+    environment:
+      WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-small}
+      VIDEO_MAX_DURATION_SEC: ${VIDEO_MAX_DURATION_SEC:-3600}
+      HF_HOME: /models
+    volumes:
+      - media_models:/models
+    networks: [media_rpc_net, media_egress_net]
+
+  siyuan:
+    <<: *service
+    image: ${SIYUAN_IMAGE:-b3log/siyuan:v3.8.11}
+    command: [serve, --workspace=/siyuan/workspace, "--accessAuthCode=${SIYUAN_ACCESS_AUTH_CODE:?Set SIYUAN_ACCESS_AUTH_CODE}"]
+    mem_limit: 2048m
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+    volumes:
+      - ./data/siyuan/workspace:/siyuan/workspace
+    networks: [data_net, siyuan_ingress_net]
+
+  postgres:
+    <<: *service
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    mem_limit: 1024m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-note_agent}
+      POSTGRES_USER: ${POSTGRES_USER:-note_agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [data_net]
+
+  redis:
+    <<: *service
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    mem_limit: 384m
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+    command: [sh, -ec, 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD" --maxmemory 128mb --maxmemory-policy noeviction']
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [data_net]
+
+networks:
+  im_bus_net: {internal: true}
+  agent_rpc_net: {internal: true}
+  data_net: {internal: true}
+  media_rpc_net: {internal: true}
+  api_ingress_net: {internal: true}
+  siyuan_ingress_net: {internal: true}
+  local_edge_net: {}
+  napcat_egress_net: {}
+  astrbot_egress_net: {}
+  worker_egress_net: {}
+  media_egress_net: {}
+
+volumes:
+  media_models: {}

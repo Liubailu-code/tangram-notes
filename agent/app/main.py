@@ -1,0 +1,83 @@
+import asyncio
+import hmac
+import os
+from contextlib import asynccontextmanager
+from uuid import UUID
+
+import asyncpg
+from fastapi import FastAPI, HTTPException, Request
+
+from . import store
+from .contracts import capture_body, prepare
+
+
+def secret(name, optional=False):
+    token = os.getenv(name, "")
+    if not token and optional:
+        return ""
+    if len(token) < 32 or any(not 33 <= ord(char) <= 126 for char in token):
+        raise RuntimeError(f"{name} must be an independent printable secret of at least 32 characters")
+    return token
+
+
+@asynccontextmanager
+async def lifespan(app):
+    app.state.token = secret("INTERNAL_API_TOKEN")
+    app.state.gateway_token = secret("GATEWAY_API_TOKEN", optional=True)
+    if app.state.token == app.state.gateway_token:
+        raise RuntimeError("Gateway and personal tokens must differ")
+    async with (await store.connect()) as pool, store.redis_client() as redis:
+        await store.initialize(pool)
+        app.state.pool = pool
+        app.state.redis = redis
+        yield
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def scope(request: Request):
+    token = request.headers.get("x-internal-token", "").encode("utf-8")
+    if hmac.compare_digest(token, app.state.token.encode()):
+        return "personal"
+    if app.state.gateway_token and hmac.compare_digest(token, app.state.gateway_token.encode()):
+        return "gateway"
+    raise HTTPException(401, "invalid token")
+
+
+@app.get("/healthz")
+async def health():
+    try:
+        await app.state.pool.fetchval("SELECT 1")
+    except (asyncpg.PostgresError, OSError, TimeoutError):
+        raise HTTPException(503, "storage unavailable") from None
+    return {"status": "ok"}
+
+
+@app.post("/api/v1/ingest", status_code=202)
+async def ingest(request: Request):
+    gateway = scope(request) == "gateway"
+    capture = prepare(await capture_body(request), gateway=gateway)
+    try:
+        row, duplicate = await store.submit(app.state.pool, capture)
+    except (asyncpg.PostgresError, OSError, TimeoutError):
+        raise HTTPException(503, "storage unavailable; retry later") from None
+    if not duplicate:
+        try:
+            async with asyncio.timeout(0.25):
+                await store.wake(app.state.redis)
+        except TimeoutError:
+            pass  # The committed job is also picked up by the database poller.
+    return {"id": str(row["id"]), "state": row["state"], "duplicate": duplicate}
+
+
+@app.get("/api/v1/jobs/{job_id}")
+async def status(job_id: UUID, request: Request):
+    gateway = scope(request) == "gateway"
+    row = await app.state.pool.fetchrow(
+        """SELECT id, state, attempts, document_id, warning, error FROM capture_jobs
+           WHERE id=$1 AND (reply_to <> '')=$2""", job_id, gateway,
+    )
+    if not row:
+        raise HTTPException(404, "job not found")
+    return dict(row)

@@ -1,0 +1,149 @@
+import asyncio
+import base64
+import hmac
+import os
+import re
+from collections import deque
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+from uuid import UUID
+
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
+from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
+from astrbot.api.message_components import Image
+from astrbot.api.star import Context, Star
+from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
+
+MAX_BYTES = 5 * 1024 * 1024
+
+
+def local_image(component, remaining):
+    scratch = Path(get_astrbot_temp_path()).resolve()
+    for value in (component.path, component.file, component.url):
+        if not value:
+            continue
+        parts = urlsplit(value)
+        if parts.scheme == "file" and not parts.netloc:
+            value = unquote(parts.path)
+        elif parts.scheme or parts.netloc:
+            continue
+        path = Path(value).resolve()
+        if path.is_relative_to(scratch) and path.is_file():
+            with path.open("rb") as file:
+                data = file.read(remaining + 1)
+            if not data or len(data) > remaining:
+                raise ValueError("image size limit")
+            return data
+    raise ValueError("image not materialized by AstrBot")
+
+
+class NoteCapture(Star):
+    def __init__(self, context: Context):
+        super().__init__(context)
+        self.gateway = os.getenv("GATEWAY_API_TOKEN", "")
+        self.callback = os.getenv("ASTRBOT_CALLBACK_TOKEN", "")
+        self.allowlist = set(filter_value.strip() for filter_value in
+                             os.getenv("ASTRBOT_ALLOWED_SENDERS", "").split(",") if filter_value.strip())
+        self.session = None
+        self.runner = None
+        self.received = deque(maxlen=256)
+        self.receiving = set()
+
+    async def initialize(self):
+        if not self.allowlist or min(len(self.gateway), len(self.callback)) < 32 or self.gateway == self.callback:
+            logger.warning("Note Capture inactive: configure sender allowlist and separate gateway/callback tokens")
+            return
+        server = web.Application(client_max_size=4096)
+        server.router.add_post("/note-capture/result", self.on_result)
+        self.runner = web.AppRunner(server, access_log=None)
+        await self.runner.setup()
+        try:
+            await web.TCPSite(self.runner, "0.0.0.0", 8129).start()
+        except OSError:
+            await self.runner.cleanup()
+            raise
+        self.session = ClientSession(timeout=ClientTimeout(total=5), trust_env=False)
+
+    async def terminate(self):
+        if self.session:
+            await self.session.close()
+        if self.runner:
+            await self.runner.cleanup()
+
+    async def on_result(self, request):
+        if not hmac.compare_digest(request.headers.get("X-Callback-Token", "").encode(), self.callback.encode()):
+            raise web.HTTPUnauthorized()
+        try:
+            data = await request.json()
+            job_id = UUID(data["id"])
+            reply_to = data["reply_to"]
+            state = data["state"]
+            if not re.fullmatch(r"[^:\s]+:FriendMessage:.+", reply_to) or state not in ("succeeded", "failed"):
+                raise ValueError
+        except (ValueError, KeyError, AttributeError, TypeError):
+            raise web.HTTPBadRequest() from None
+        if job_id in self.received:
+            return web.json_response({"ok": True})
+        if job_id in self.receiving:
+            raise web.HTTPServiceUnavailable()
+        message = "已写入思源笔记。" if state == "succeeded" else "收录处理失败，请检查服务日志。"
+        if state == "succeeded" and data.get("warning"):
+            message += " 部分分析未完成，已在笔记里标注。"
+        self.receiving.add(job_id)
+        try:
+            async with asyncio.timeout(10):
+                delivered = await self.context.send_message(reply_to, MessageChain().message(message))
+            if delivered is False:
+                raise web.HTTPServiceUnavailable()
+            self.received.append(job_id)
+        finally:
+            self.receiving.discard(job_id)
+        return web.json_response({"ok": True})
+
+    @filter.event_message_type(filter.EventMessageType.PRIVATE_MESSAGE, priority=100)
+    async def capture(self, event: AstrMessageEvent):
+        origin = event.unified_msg_origin
+        sender = event.get_sender_id()
+        if not self.session or not sender or f"{origin.split(':', 1)[0]}:{sender}" not in self.allowlist:
+            return
+        text = (event.message_str or "").strip()
+        components = [part for part in event.get_messages() if isinstance(part, Image)]
+        command = re.match(r"^/?收录(?:\s+|[：:]\s*|$)", text)
+        if command:
+            text = text[command.end():]
+        elif not components and not re.search(r"https://(?:(?:www\.)?bilibili\.com/video/|b23\.tv/)", text):
+            return
+        event.should_call_llm(False)
+        event.stop_event()
+        if len(components) > 3 or len(text) > 20000:
+            yield event.plain_result("收录超限：最多 3 张图片或 20,000 字。")
+            return
+        images = []
+        remaining = MAX_BYTES
+        try:
+            for component in components:
+                data = await asyncio.to_thread(local_image, component, remaining)
+                remaining -= len(data)
+                images.append(base64.b64encode(data).decode("ascii"))
+        except (ValueError, OSError):
+            yield event.plain_result("截图未能读取或总大小超过 5 MiB。")
+            return
+        try:
+            async with self.session.post(
+                "http://agent-api:8000/api/v1/ingest", allow_redirects=False,
+                headers={"X-Internal-Token": self.gateway},
+                json={"text": text, "images": images, "reply_to": origin},
+            ) as response:
+                response.raise_for_status()
+                result = await response.json()
+        except (ClientError, TimeoutError, ValueError):
+            yield event.plain_result("未能确认收录，请稍后重试。")
+            return
+        if result["duplicate"]:
+            descriptions = {
+                "succeeded": "已写入思源笔记", "queued": "已排队", "running": "正在处理", "failed": "上次处理失败",
+            }
+            yield event.plain_result(f"已收录过：{descriptions.get(result['state'], '已登记')}。")
+        else:
+            yield event.plain_result("已接收，后台处理中。")
