@@ -1,1 +1,5 @@
 blank_issues_enabled: true
+contact_links:
+  - name: 安全漏洞私密反馈（Security Advisory）
+    url: https://github.com/Liubailu-code/tangram-notes/security/advisories/new
+    about: 请勿通过公开 Issue 披露安全漏洞，点击此处通过 GitHub Security Advisory 私密上报。
