@@ -4,7 +4,8 @@ CREATE TABLE IF NOT EXISTS capture_jobs (
     original_text text NOT NULL,
     video_url text NOT NULL,
     reply_to text NOT NULL,
-    images bytea[] NOT NULL,
+    -- Image bytes live in the filesystem spool; this column stores SHA-256 refs.
+    image_refs jsonb NOT NULL DEFAULT '[]'::jsonb,
     state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'succeeded', 'failed')),
     attempts integer NOT NULL DEFAULT 0,
     available_at timestamptz NOT NULL DEFAULT now(),
@@ -22,3 +23,27 @@ CREATE INDEX IF NOT EXISTS capture_work_idx ON capture_jobs (available_at, creat
     WHERE state IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS capture_notify_idx ON capture_jobs (notify_after)
     WHERE notify_after IS NOT NULL AND notified_at IS NULL;
+
+-- The compatibility table above is exposed under the domain vocabulary used by
+-- the modular core. A batch can produce one or more capture_notes records.
+CREATE OR REPLACE VIEW capture_batches AS
+    SELECT id, digest, original_text, video_url, reply_to, image_refs, state,
+           attempts, available_at, lease_until, lease_id, warning, error, created_at
+    FROM capture_jobs;
+
+CREATE TABLE IF NOT EXISTS capture_notes (
+    id uuid PRIMARY KEY,
+    batch_id uuid NOT NULL REFERENCES capture_jobs(id) ON DELETE CASCADE,
+    note_key text NOT NULL,
+    document_id text,
+    title text,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','succeeded','failed')),
+    UNIQUE(batch_id, note_key)
+);
+
+CREATE TABLE IF NOT EXISTS capture_assets (
+    digest text PRIMARY KEY,
+    spool_path text NOT NULL,
+    size_bytes bigint NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);

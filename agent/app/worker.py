@@ -43,6 +43,7 @@ async def main():
         llm, vlm = Model(client, "LLM"), Model(client, "VLM")
         while True:
             await notify(pool, client, callback)
+            store.ASSET_SPOOL.cleanup()
             job = await store.claim(pool)
             if not job:
                 try:

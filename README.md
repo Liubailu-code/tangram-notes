@@ -18,6 +18,19 @@
 
 ---
 
+## 双路线部署
+
+当前版本由一套共享处理内核和两条可替换部署路线组成：
+
+| 路线 | 适用场景 | 启动命令 |
+| --- | --- | --- |
+| Lite BYO-Notes | 已有思源、Obsidian、Logseq 或本地 Markdown 库 | `docker compose -f deploy/compose.lite.yml up -d` |
+| Full Self-Hosted | 需要 PostgreSQL/Redis/思源隔离全栈 | `docker compose -f deploy/compose.full.yml up -d` |
+
+Lite 使用 SQLite WAL 保存元数据，图片进入带 TTL 清理的本地 spool；
+Markdown Sink 写入 Obsidian/Logseq 兼容的 Frontmatter 和 FTS5 索引。可先运行
+`scripts/setup.sh lite`（Windows 使用 `scripts/setup.ps1 -Route lite`）生成独立密钥。
+
 ## 为什么做这个项目
 
 在短视频与信息流时代，高价值的知识越来越碎片化——刷到一条惊艳的 Prompt、一个实用的开源项目、一段干货满满的讲解视频，或是一张值得复盘的观点长图。大多数时候，我们习惯顺手截张图、点个收藏，结果它们便悄无声息地沉睡在手机相册与各个 App 的收藏夹深处，再也没被翻开过。
@@ -35,7 +48,7 @@
 ## 核心特性
 
 ### 1. 多入口低摩擦收录
-- **聊天软件私聊收录**（基于 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 插件，默认仅响应白名单私聊）：
+- **聊天软件私聊收录**（基于 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 插件，支持配对码绑定后直收，也可继续使用白名单）：
   - 支持 **飞书长连接**、**企业微信自建应用**，以及可选的 **QQ（OneBot v11 / NapCat）**。
   - 发送截图、B 站视频链接，或以 `收录 内容` / `/收录 内容` 开头发送任意文字，即可直接触发收录。
   - 实时反馈受理/去重状态，后台落库后异步推送完成回执。
@@ -256,6 +269,12 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 .
 ├── agent/                                  # 核心后端服务（API / Worker / Media）
 │   ├── app/
+│   │   ├── core/                           # 两条路线共享的批次、拆分与整理内核
+│   │   ├── stores/                         # SQLite Lite / PostgreSQL Full + asset spool
+│   │   ├── sinks/                          # SiYuan 与 Markdown Vault 适配器
+│   │   ├── extractors/                     # 图片、网页与视频解析边界
+│   │   ├── ai/                             # 统一 OpenAI-compatible 模型客户端
+│   │   ├── entrypoints/                    # lite_app / full_api / full_worker
 │   │   ├── main.py                         # FastAPI 收录与状态查询接口
 │   │   ├── contracts.py                    # 请求校验、图片检查与幂等摘要
 │   │   ├── store.py                        # PostgreSQL 持久化、租约与 Redis 唤醒
@@ -318,7 +337,7 @@ python scripts/repository_audit.py
 当前版本聚焦于**稳定、安全、低摩擦地跑通「多端收录 → 自动整理 → 思源沉淀」核心闭环**：
 
 - **当前支持**：文本 / Prompt、本地化截图（JPEG/PNG/WebP）、B 站公开单视频及 `b23.tv` 分享链；飞书 / 企业微信 / 可选 QQ / HTTPS 快捷指令入口；思源笔记 `/Inbox` 归档；任意 OpenAI 兼容 HTTPS LLM & VLM。
-- **当前限制**：暂不处理视频关键帧抽取、付费/登录态/直播视频；普通网页链接目前按原文本收录，不自动抓取正文；原始任务载荷（含图片）保存在 PostgreSQL 中，上线前请按需制定保留与清理策略。
+- **当前限制**：暂不处理视频关键帧抽取、付费/登录态/直播视频；普通网页链接目前按原文本收录，不自动抓取正文；素材在本地 spool 按 TTL 清理，部署者仍应制定备份与留存策略。
 - **欢迎共建的方向**：更多内容源解析（如网页正文剪藏、更多视频平台）、自动标签与多笔记本路由、多笔记后端适配（如 Obsidian / Notion / 本地 Markdown 仓库）等。
 
 ---

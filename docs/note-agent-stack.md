@@ -1,6 +1,11 @@
 # Note Agent 部署与联调
 
-部署入口为仓库根目录的 `docker-compose.yml`。思源负责笔记浏览与编辑，Agent 负责异步收录。服务使用 `data/` 下各自的持久化目录；不会自动导入已有笔记。
+部署入口有两条路线：Lite 使用 `deploy/compose.lite.yml` 接入已有思源或本地
+Markdown Vault；Full 使用仓库根目录 `docker-compose.yml`（也可通过
+`deploy/compose.full.yml` 引用）运行隔离的 PostgreSQL/Redis/思源栈。思源负责笔记浏览与编辑，Agent 负责异步收录。服务使用 `data/` 下各自的持久化目录；不会自动导入已有笔记。
+
+Lite 首次启动：运行 `scripts/setup.sh lite`，设置 `NOTE_SINK=markdown_vault` 与
+`MARKDOWN_VAULT_HOST_PATH`，然后执行 `docker compose -f deploy/compose.lite.yml up -d`。
 
 ## 服务边界
 
@@ -46,4 +51,4 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 
 任务状态为 `queued → running → succeeded/failed`。PostgreSQL 提交是接收凭据，Redis 仅加速轮询；Worker 重启后认领过期租约。可重试错误最多三次；异步 IM 回执最多五次。用每个平台的私聊发送截图和视频链接，核对受理回执、最终回执、`/Inbox` 文档及本地化截图。不要用真实工作内容做首次测试。
 
-原始收录（含图片）目前保留在 PostgreSQL；上线前制定留存和备份策略。使用 `pg_dump` 备份任务库，并在维护窗口备份一致的思源 workspace 和需要的 IM 数据；恢复应在独立目录演练。停止服务用 `docker compose down`，不要加 `-v` 以免删除命名卷。
+图片素材不再写入 PostgreSQL：API/Worker 共享本地 spool，按 `ASSET_TTL_SECONDS` 清理；数据库只保存哈希和任务元数据。使用 `pg_dump` 备份任务库，并在维护窗口备份一致的 spool、思源 workspace 和需要的 IM 数据；恢复应在独立目录演练。停止服务用 `docker compose down`，不要加 `-v` 以免删除命名卷。

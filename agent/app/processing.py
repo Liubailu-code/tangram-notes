@@ -52,10 +52,11 @@ class SiYuan:
         self.client = client
         self.headers = {"Authorization": f"Token {token}"}
         self.notebook = notebook
+        self.base_url = (os.getenv("SIYUAN_BASE_URL") or "http://siyuan:6806").rstrip("/")
 
     async def call(self, path, **kwargs):
         try:
-            res = await self.client.post(f"http://siyuan:6806/api/{path}", headers=self.headers, **kwargs)
+            res = await self.client.post(f"{self.base_url}/api/{path}", headers=self.headers, **kwargs)
             res.raise_for_status()
             result = res.json()
             if result["code"] != 0:
@@ -186,6 +187,7 @@ async def process(job, client, notes, llm, vlm, media_enabled):
     warning = ",".join(dict.fromkeys(warnings_found)) or None
     if warning:
         sections.extend(("## 处理提示", literal(warning)))
-        await job["pool"].execute("UPDATE capture_jobs SET warning=$3 WHERE id=$1 AND lease_id=$2",
-                                  job["id"], job["lease_id"], warning)
+        if job.get("pool") is not None:
+            await job["pool"].execute("UPDATE capture_jobs SET warning=$3 WHERE id=$1 AND lease_id=$2",
+                                      job["id"], job["lease_id"], warning)
     return await notes.create(job, "\n\n".join(sections)), warning

@@ -1,4 +1,5 @@
 import logging
+import json
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -7,8 +8,12 @@ import asyncpg
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from .stores.base import AssetSpool
+
 WAKE_KEY = "capture:wake"
 LOG = logging.getLogger(__name__)
+ASSET_SPOOL = AssetSpool(os.getenv("ASSET_SPOOL_PATH", "data/agent/spool"),
+                         int(os.getenv("ASSET_TTL_SECONDS", str(48 * 3600))))
 
 
 async def connect():
@@ -30,20 +35,37 @@ def redis_client():
 async def initialize(pool):
     async with pool.acquire() as connection, connection.transaction():
         await connection.execute("SELECT pg_advisory_xact_lock(6172026)")
+        if await connection.fetchval("SELECT to_regclass('public.capture_jobs')"):
+            await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS image_refs jsonb NOT NULL DEFAULT '[]'::jsonb")
+            if await connection.fetchval("""SELECT 1 FROM information_schema.columns
+                                          WHERE table_schema='public' AND table_name='capture_jobs'
+                                            AND column_name='images'"""):
+                # Existing installations may still have the old bytea[] column.
+                # Make it nullable before new submissions stop writing it.
+                await connection.execute("ALTER TABLE capture_jobs ALTER COLUMN images DROP NOT NULL")
         await connection.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS image_refs jsonb NOT NULL DEFAULT '[]'::jsonb")
 
 
 async def submit(pool, capture):
     text, url, reply_to, images, digest = capture
     new_id = uuid4()
+    assets = [ASSET_SPOOL.put(image) for image in images]
+    refs = [asset.digest for asset in assets]
     async with pool.acquire() as connection, connection.transaction():
         row = await connection.fetchrow(
-            """INSERT INTO capture_jobs (id, digest, original_text, video_url, reply_to, images)
-               VALUES ($1, $2, $3, $4, $5, $6)
+            """INSERT INTO capture_jobs (id, digest, original_text, video_url, reply_to, image_refs)
+               VALUES ($1, $2, $3, $4, $5, $6::jsonb)
                ON CONFLICT (digest) DO NOTHING RETURNING id, state""",
-            new_id, digest, text, url, reply_to, images,
+            new_id, digest, text, url, reply_to, json.dumps(refs),
         )
         if row:
+            for asset in assets:
+                await connection.execute(
+                    """INSERT INTO capture_assets (digest, spool_path, size_bytes)
+                       VALUES ($1, $2, $3) ON CONFLICT (digest) DO NOTHING""",
+                    asset.digest, str(asset.path), asset.size,
+                )
             return row, False
         return await connection.fetchrow("SELECT id, state FROM capture_jobs WHERE digest=$1", digest), True
 
@@ -63,7 +85,7 @@ async def claim(pool):
                  notify_after=CASE WHEN reply_to<>'' THEN now() END
                WHERE state='running' AND lease_until<=now() AND attempts>=3"""
         )
-        return await connection.fetchrow(
+        row = await connection.fetchrow(
             """WITH next AS (
                  SELECT id FROM capture_jobs WHERE
                    (state='queued' AND available_at<=now()) OR
@@ -75,6 +97,20 @@ async def claim(pool):
                FROM next WHERE j.id=next.id RETURNING j.*""",
             uuid4(),
         )
+        if row is None:
+            return None
+        hydrated = dict(row)
+        try:
+            refs = json.loads(hydrated.get("image_refs") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            refs = []
+        legacy_images = hydrated.get("images")
+        hydrated["images"] = [image for ref in refs if (image := ASSET_SPOOL.get(ref)) is not None]
+        if not hydrated["images"] and legacy_images:
+            # Rows created before the spool migration can still be read while
+            # they drain; new rows never write this legacy column.
+            hydrated["images"] = list(legacy_images)
+        return hydrated
 
 
 async def finish(pool, job, *, document=None, warning=None, error=None, retry=True):

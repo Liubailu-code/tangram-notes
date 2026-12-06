@@ -3,6 +3,7 @@ import base64
 import hmac
 import os
 import re
+import secrets
 from collections import deque
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -43,6 +44,8 @@ class NoteCapture(Star):
         super().__init__(context)
         self.gateway = os.getenv("GATEWAY_API_TOKEN", "")
         self.callback = os.getenv("ASTRBOT_CALLBACK_TOKEN", "")
+        self.direct_capture = os.getenv("ASTRBOT_DIRECT_CAPTURE", "1") != "0"
+        self.pair_code = f"{secrets.randbelow(1_000_000):06d}"
         self.allowlist = set(filter_value.strip() for filter_value in
                              os.getenv("ASTRBOT_ALLOWED_SENDERS", "").split(",") if filter_value.strip())
         self.session = None
@@ -51,9 +54,11 @@ class NoteCapture(Star):
         self.receiving = set()
 
     async def initialize(self):
-        if not self.allowlist or min(len(self.gateway), len(self.callback)) < 32 or self.gateway == self.callback:
-            logger.warning("Note Capture inactive: configure sender allowlist and separate gateway/callback tokens")
+        if min(len(self.gateway), len(self.callback)) < 32 or self.gateway == self.callback:
+            logger.warning("Note Capture inactive: configure separate gateway/callback tokens")
             return
+        if not self.allowlist:
+            logger.info("Note Capture pairing code: %s", self.pair_code)
         server = web.Application(client_max_size=4096)
         server.router.add_post("/note-capture/result", self.on_result)
         self.runner = web.AppRunner(server, access_log=None)
@@ -105,14 +110,34 @@ class NoteCapture(Star):
     async def capture(self, event: AstrMessageEvent):
         origin = event.unified_msg_origin
         sender = event.get_sender_id()
-        if not self.session or not sender or f"{origin.split(':', 1)[0]}:{sender}" not in self.allowlist:
+        if not self.session or not sender:
             return
         text = (event.message_str or "").strip()
+        sender_key = f"{origin.split(':', 1)[0]}:{sender}"
+        bind = re.fullmatch(r"/?bind\s+([0-9]{6})", text, re.I)
+        if bind:
+            event.should_call_llm(False)
+            event.stop_event()
+            if hmac.compare_digest(bind[1], self.pair_code):
+                self.allowlist.add(sender_key)
+                yield event.plain_result("绑定成功，之后可直接发送笔记内容。")
+            else:
+                yield event.plain_result("配对码无效。")
+            return
+        if sender_key not in self.allowlist:
+            return
+        control = re.match(r"^/?(status|split|merge|move)(?:\s|$)", text, re.I)
+        if control:
+            event.should_call_llm(False)
+            event.stop_event()
+            yield event.plain_result("该控制指令将在下一版启用；当前批次请继续使用 /收录。")
+            return
         components = [part for part in event.get_messages() if isinstance(part, Image)]
         command = re.match(r"^/?收录(?:\s+|[：:]\s*|$)", text)
         if command:
             text = text[command.end():]
-        elif not components and not re.search(r"https://(?:(?:www\.)?bilibili\.com/video/|b23\.tv/)", text):
+        elif not self.direct_capture and not components and not re.search(
+                r"https://(?:(?:www\.)?bilibili\.com/video/|b23\.tv/)", text):
             return
         event.should_call_llm(False)
         event.stop_event()

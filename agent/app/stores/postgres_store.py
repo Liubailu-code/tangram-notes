@@ -1,0 +1,51 @@
+"""Protocol adapter for the existing PostgreSQL/Redis full deployment."""
+
+from __future__ import annotations
+
+from typing import Any, Sequence
+
+
+
+def _legacy():
+    from .. import store
+    return store
+
+
+class PostgresJobStore:
+    """Expose the legacy implementation through the shared ``JobStore`` shape.
+
+    Keeping this adapter thin lets the Full route retain its proven lease and
+    notification behavior while Lite uses SQLite without importing asyncpg.
+    """
+
+    def __init__(self, pool, redis=None):
+        self.pool = pool
+        self.redis = redis
+
+    async def submit(self, capture: Sequence[Any]):
+        legacy = _legacy()
+        result = await legacy.submit(self.pool, capture)
+        if not result[1] and self.redis is not None:
+            await legacy.wake(self.redis)
+        return result
+
+    async def claim(self):
+        return await _legacy().claim(self.pool)
+
+    async def finish(self, job, **kwargs):
+        return await _legacy().finish(self.pool, job, **kwargs)
+
+    async def claim_notice(self):
+        return await _legacy().claim_notice(self.pool)
+
+    async def wake(self):
+        if self.redis is not None:
+            await _legacy().wake(self.redis)
+
+
+async def connect():
+    return await _legacy().connect()
+
+
+async def initialize(pool):
+    return await _legacy().initialize(pool)

@@ -1,0 +1,57 @@
+name: note-agent-lite
+
+services:
+  note-agent:
+    build: {context: ../agent, target: base}
+    image: note-agent-backend:local
+    command: [uvicorn, app.entrypoints.lite_app:app, --host, 0.0.0.0, --port, "8000", --no-proxy-headers]
+    restart: unless-stopped
+    init: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp:size=32m"]
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-}
+      GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-}
+      NOTE_SINK: ${NOTE_SINK:-markdown_vault}
+      MARKDOWN_VAULT_PATH: /notes
+      SIYUAN_BASE_URL: ${SIYUAN_BASE_URL:-}
+      SIYUAN_API_TOKEN: ${SIYUAN_API_TOKEN:-}
+      SIYUAN_DEFAULT_NOTEBOOK_ID: ${SIYUAN_DEFAULT_NOTEBOOK_ID:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      VLM_BASE_URL: ${VLM_BASE_URL:-}
+      VLM_API_KEY: ${VLM_API_KEY:-}
+      VLM_MODEL: ${VLM_MODEL:-}
+      SQLITE_PATH: /data/agent.sqlite3
+      ASSET_SPOOL_PATH: /data/spool
+    volumes:
+      - ../data/agent-lite:/data
+      - ${MARKDOWN_VAULT_HOST_PATH:-../data/vault}:/notes
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [lite_net]
+
+  astrbot:
+    image: ${ASTRBOT_IMAGE:-soulter/astrbot:v4.30.3}
+    profiles: [im]
+    restart: unless-stopped
+    environment:
+      GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-}
+      ASTRBOT_CALLBACK_TOKEN: ${ASTRBOT_CALLBACK_TOKEN:-}
+      ASTRBOT_ALLOWED_SENDERS: ${ASTRBOT_ALLOWED_SENDERS:-}
+      ASTRBOT_DIRECT_CAPTURE: ${ASTRBOT_DIRECT_CAPTURE:-1}
+    volumes:
+      - ../data/astrbot:/AstrBot/data
+      - ../integrations/astrbot_plugin_note_capture:/AstrBot/data/plugins/astrbot_plugin_note_capture:ro
+    networks: [lite_net]
+
+networks:
+  lite_net:
+    driver: bridge
