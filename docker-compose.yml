@@ -30,7 +30,7 @@ services:
     user: "101:101"
     cap_drop: [ALL]
     read_only: true
-    tmpfs: [/tmp:size=64m,uid=101,gid=101,mode=0700]
+    tmpfs: ["/tmp:size=64m,uid=101,gid=101,mode=0700"]
     mem_limit: 128m
     ports: ["127.0.0.1:8000:8000", "127.0.0.1:6806:6806"]
     volumes:
@@ -121,7 +121,7 @@ services:
     read_only: true
     mem_limit: 4096m
     pids_limit: 128
-    tmpfs: [/tmp:size=256m,uid=10001,gid=10001,mode=0700]
+    tmpfs: ["/tmp:size=256m,uid=10001,gid=10001,mode=0700"]
     environment:
       WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-small}
       VIDEO_MAX_DURATION_SEC: ${VIDEO_MAX_DURATION_SEC:-3600}

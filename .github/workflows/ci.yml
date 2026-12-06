@@ -47,9 +47,14 @@ jobs:
       - run: python -m compileall -q integrations
       - name: Compose API stays available with Redis stopped
         run: |
-          docker compose up --build --wait --wait-timeout 120 agent-api local-ingress
+          mkdir -p data/siyuan/workspace
+          sudo chown -R 1000:1000 data/siyuan
+          docker compose up --build --wait --wait-timeout 120 agent-api siyuan local-ingress
+          curl --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors \
+            http://127.0.0.1:6806/api/system/version
           docker compose stop redis
-          curl --fail --silent --show-error http://127.0.0.1:8000/healthz
+          curl --fail --silent --show-error --retry 5 --retry-delay 1 --retry-all-errors \
+            http://127.0.0.1:8000/healthz
           curl --fail --silent --show-error http://127.0.0.1:8000/api/v1/ingest \
             -H "X-Internal-Token: $INTERNAL_API_TOKEN" -H 'Content-Type: application/json' \
             -d '{"text":"CI durable acceptance without Redis"}'

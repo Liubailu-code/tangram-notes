@@ -53,6 +53,9 @@ class ComposeTests(unittest.TestCase):
                 self.assertEqual(sum(network in values for values in networks.values()), 1)
         self.assertNotIn("SIYUAN_API_TOKEN", services["agent-api"]["environment"])
         self.assertNotIn("POSTGRES_PASSWORD", services["media"]["environment"])
+        for name in ("local-ingress", "media"):
+            self.assertEqual(len(services[name]["tmpfs"]), 1)
+            self.assertTrue(services[name]["tmpfs"][0].startswith("/tmp:size="))
 
 
 class ApiTests(unittest.IsolatedAsyncioTestCase):
