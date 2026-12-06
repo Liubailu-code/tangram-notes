@@ -1,6 +1,6 @@
 # Note Agent 部署与联调
 
-新部署入口是仓库根目录的 `docker-compose.yml`。思源负责笔记浏览与编辑，Agent 负责异步收录；原 `app/` 的 Tangram 工作区、SQLite、知识树和飞书服务保持独立，不读取、不迁移、不删除现有数据。新栈使用现有 `data/` 下的独立子目录。旧应用继续使用 [原运行说明](../app/README.md)。
+部署入口为仓库根目录的 `docker-compose.yml`。思源负责笔记浏览与编辑，Agent 负责异步收录。服务使用 `data/` 下各自的持久化目录；不会自动导入已有笔记。
 
 ## 服务边界
 
@@ -19,7 +19,7 @@
 
 1. 在 Linux 主机安装 Docker Engine 28+ 与 Compose v2。普通收录可只启动核心栈；若开启全部可选服务，尤其 CPU 转写，预留额外内存和磁盘。
 2. 按 `.env.example` 配置 `.env`，设为权限 `0600`。每个密钥分别用 `openssl rand -hex 32` 生成；不要复用，也不要将文件提交。设置 `PUID` / `PGID` 为运行数据目录的用户和组。
-3. 创建 `data/siyuan/workspace`、`data/{postgres,redis}`；开启 IM 时再建 `data/astrbot/plugins`、`data/napcat/{qq,config}`。按 `PUID:PGID` 设置思源、NapCat 目录属主，避免递归处理旧 Tangram 数据目录。PostgreSQL 和 Redis 按各自镜像的入口脚本管理目录权限。
+3. 创建 `data/siyuan/workspace`、`data/{postgres,redis}`；开启 IM 时再建 `data/astrbot/plugins`、`data/napcat/{qq,config}`。按 `PUID:PGID` 设置思源、NapCat 目录属主。PostgreSQL 和 Redis 按各自镜像的入口脚本管理目录权限。
 4. 运行 `docker compose config --quiet`，再运行 `docker compose up -d postgres redis siyuan local-ingress`。通过 `ssh -L 6806:127.0.0.1:6806 user@server` 访问思源，输入锁屏密码，创建并打开独立收件箱笔记本。在「设置 → 关于」取得 API Token，调用 `POST /api/notebook/lsNotebooks`（请求头 `Authorization: Token …`），回填 `SIYUAN_API_TOKEN` 和 `SIYUAN_DEFAULT_NOTEBOOK_ID`。
 5. 运行 `docker compose up -d --build agent-api agent-worker`，再查看 `docker compose ps` 与 `docker compose logs agent-api agent-worker`。需要视频处理时，将 `MEDIA_ENABLED=1` 并运行 `docker compose --profile media up -d --build agent-worker media`。
 
@@ -46,4 +46,4 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 
 任务状态为 `queued → running → succeeded/failed`。PostgreSQL 提交是接收凭据，Redis 仅加速轮询；Worker 重启后认领过期租约。可重试错误最多三次；异步 IM 回执最多五次。用每个平台的私聊发送截图和视频链接，核对受理回执、最终回执、`/Inbox` 文档及本地化截图。不要用真实工作内容做首次测试。
 
-原始收录（含图片）目前保留在 PostgreSQL；上线前制定留存和备份策略。使用 `pg_dump` 备份任务库，并在维护窗口备份一致的思源 workspace 和需要的 IM 数据；恢复应在独立目录演练。不要直接将旧 SQLite 写入 PostgreSQL，也不要用 `docker compose down -v` 作为回滚步骤。停止新服务不会影响未修改的旧应用。
+原始收录（含图片）目前保留在 PostgreSQL；上线前制定留存和备份策略。使用 `pg_dump` 备份任务库，并在维护窗口备份一致的思源 workspace 和需要的 IM 数据；恢复应在独立目录演练。停止服务用 `docker compose down`，不要加 `-v` 以免删除命名卷。

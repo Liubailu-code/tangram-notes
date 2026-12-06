@@ -64,88 +64,14 @@ jobs:
       - name: Stop isolated Compose stack
         if: always()
         run: docker compose down
-  server:
-    name: Server / Windows / Node 22
-    runs-on: windows-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: app
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      - run: npm ci
-      - run: npm run test:server
-  workspace:
-    name: Workspace / Chromium / Node 22
-    runs-on: windows-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: app
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      - run: npm ci
-      - run: npx playwright install chromium
-      - name: TypeScript and Vite build
-        run: npm run build
-      - name: Workspace browser regression against Vite output
-        run: node scripts/workspace-ui-check.mjs
-      - name: Direct esbuild output
-        run: node scripts/build.mjs
-      - name: Model and capture browser contracts
-        run: node scripts/note-agent-check.mjs
-      - name: Materials and draft browser regression
-        run: node scripts/processing-ui-check.mjs
-      - name: Screenshots from isolated fixtures
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: workspace-screenshots
-          include-hidden-files: true
-          path: app/.tmp/**/*.png
-          if-no-files-found: ignore
-          retention-days: 30
-  linux:
-    name: Linux / Deployment and server contracts
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      - run: npm ci
-        working-directory: app
-      - name: Deployment shell syntax
-        run: for script in app/deploy/*.sh; do bash -n "$script" || exit; done
-      - name: Node module syntax
-        run: node scripts/check-modules.mjs
-      - name: Portable frontend bundle
-        run: node scripts/build.mjs
-        working-directory: app
-      - name: Linux storage, channel, processing and backup contracts
-        run: node scripts/workspace-check.mjs && npm run test:feishu && npm run test:processing
-        working-directory: app
   repository:
     name: Repository / Source and documentation audit
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
-          node-version: '22'
-      - run: node scripts/repository-audit.mjs
-      - run: node scripts/check-modules.mjs
+          python-version: '3.12'
+      - run: python scripts/repository_audit.py
+      - run: python -m compileall -q agent/app integrations
