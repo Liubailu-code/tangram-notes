@@ -151,11 +151,13 @@ class NoteCapture(Star):
             return
         if sender_key not in self.allowlist:
             return
-        control = re.match(r"^/?(status|split|merge|move)(?:\s|$)", text, re.I)
+        control = re.match(r"^/?(status|split|merge|move|移到)(?:\s|$)", text, re.I)
         if control:
             event.should_call_llm(False)
             event.stop_event()
             command_name = control[1].lower()
+            if command_name == "移到":
+                command_name = "move"
             if command_name in {"split", "merge"}:
                 yield event.plain_result("暂不支持手动拆分或合并，请在笔记库直接编辑。")
                 return
@@ -164,8 +166,12 @@ class NoteCapture(Star):
                 yield event.plain_result("当前会话还没有可操作的收录任务。")
                 return
             path = text[control.end():].strip() or None
+            note_index = None
+            if command_name == "move" and path:
+                if match := re.fullmatch(r"([1-9])\s+(/.+)", path):
+                    note_index, path = int(match[1]), match[2]
             if command_name == "move" and (not path or ".." in path or len(path) > 256):
-                yield event.plain_result("目录格式无效，请使用 /move 目录名。")
+                yield event.plain_result("请使用 /move /目录，或 /move 2 /目录。")
                 return
             try:
                 async with asyncio.timeout(8):
@@ -178,18 +184,22 @@ class NoteCapture(Star):
                         message = f"状态：{status.get('state', 'unknown')}"
                         if "documents" in status:
                             for note in status["documents"]:
-                                message += f"\n《{note['title'] or '未命名笔记'}》 /{note['path'] or 'Inbox'}"
+                                message += (f"\n{note.get('note_index', '?')}. 《{note['title'] or '未命名笔记'}》 "
+                                            f"/{note['path'] or 'Inbox'}")
                         else:
                             message += (f"\n标题：{status.get('document_title') or '未归档'}"
                                         f"\n路径：/{status.get('document_path') or 'Inbox'}")
+                        if issue := status.get("control_error"):
+                            message += f"\n最近移动未完成：{issue}"
                         yield event.plain_result(message)
                     else:
                         async with self.session.post(
                                 f"http://agent-api:8000/api/v1/jobs/{job_id}/command",
                                 headers={"X-Internal-Token": self.gateway},
-                                json={"command": command_name, "path": path}) as response:
+                                json={"command": command_name, "path": path,
+                                      "note_index": note_index, "reply_to": origin}) as response:
                             if response.status == 409:
-                                yield event.plain_result("只能移动已归档的单篇笔记；多篇请在笔记库分别移动。")
+                                yield event.plain_result("请用 /status 查看已归档的笔记序号，再提交移动。")
                                 return
                             response.raise_for_status()
                         yield event.plain_result("已提交移动请求。")

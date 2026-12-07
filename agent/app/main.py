@@ -8,7 +8,7 @@ import asyncpg
 from fastapi import FastAPI, HTTPException, Request
 
 from . import store
-from .contracts import capture_body, prepare
+from .contracts import Correction, capture_body, prepare, prepare_move
 from .core.orchestrator import completed_documents
 
 
@@ -106,7 +106,7 @@ async def status(job_id: UUID, request: Request):
     gateway = scope(request) == "gateway"
     row = await app.state.pool.fetchrow(
         """SELECT id, state, attempts, document_id, document_title, document_path,
-                  document_tags, group_count, group_reason, warning, error FROM capture_jobs
+                  document_tags, group_count, group_reason, warning, error, control_error FROM capture_jobs
            WHERE id=$1 AND (reply_to <> '')=$2""", job_id, gateway,
     )
     if not row:
@@ -119,24 +119,13 @@ async def status(job_id: UUID, request: Request):
 
 
 @app.post("/api/v1/jobs/{job_id}/command", status_code=202)
-async def command(job_id: UUID, request: Request):
+async def command(job_id: UUID, request: Request, payload: Correction):
     gateway = scope(request) == "gateway"
-    try:
-        payload = await request.json()
-        command_name = str(payload.get("command", "")).lower()
-        path = str(payload.get("path", "")).strip() or None
-    except (ValueError, AttributeError, TypeError):
-        raise HTTPException(422, "invalid command payload") from None
-    if command_name not in {"split", "merge", "move"}:
-        raise HTTPException(422, "unsupported command")
-    if command_name != "move":
-        raise HTTPException(501, "manual split and merge are not available")
-    if command_name == "move" and (not path or len(path) > 256 or ".." in path):
-        raise HTTPException(422, "invalid destination path")
-    owner = await app.state.pool.fetchval("SELECT (reply_to <> '') FROM capture_jobs WHERE id=$1", job_id)
-    if owner is None or bool(owner) != gateway:
+    path = prepare_move(payload, gateway)
+    owner = await app.state.pool.fetchval("SELECT reply_to FROM capture_jobs WHERE id=$1", job_id)
+    if owner != payload.reply_to:
         raise HTTPException(404, "job not found")
-    row = await store.command(app.state.pool, job_id, command_name, path)
+    row = await store.move(app.state.pool, job_id, path, payload.note_index, payload.reply_to)
     if not row:
-        raise HTTPException(409, "job is no longer editable")
-    return {"id": str(row["id"]), "state": row["state"], "command": command_name}
+        raise HTTPException(409, "select a completed note by its index")
+    return {"id": str(row["id"]), "state": row["state"], "command": "move"}

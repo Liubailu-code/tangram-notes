@@ -87,15 +87,48 @@ class LiteBatchTests(unittest.IsolatedAsyncioTestCase):
                                 self.assertEqual(len(notices), 1)
                                 self.assertEqual(notices[0]["id"], job_id)
                                 self.assertEqual(notices[0]["state"], "succeeded")
-                                notes = list((root / "vault").rglob("*.md"))
                                 if split:
                                     status = await api.get(f"/api/v1/jobs/{job_id}", headers=headers)
                                     self.assertEqual(status.status_code, 200)
                                     self.assertEqual(notices[0]["group_count"], 2)
                                     self.assertEqual([note["title"] for note in status.json()["documents"]],
                                                      ["First topic", "Second topic"])
+                                    await self.check_move(api, root, job_id, headers, capture)
+                                notes = list((root / "vault").rglob("*.md"))
                                 self.assertEqual(len(notes), 2 if split else 1)
                                 for note in notes:
                                     self.assertIn("Caption for the screenshot.", note.read_text(encoding="utf-8"))
                     finally:
                         await runtime.stop()
+
+    async def check_move(self, api, root, job_id, headers, capture):
+        archive = root / "vault" / "Archive"
+        archive.mkdir()
+        url = f"/api/v1/jobs/{job_id}/command"
+        move = {**capture, "command": "move", "path": "/Archive", "note_index": 2}
+        other_session = await api.post(url, headers=headers, json={**move, "reply_to": "qq:FriendMessage:other"})
+        self.assertEqual(other_session.status_code, 404)
+        unselected = await api.post(url, headers=headers, json={**move, "note_index": None})
+        self.assertEqual(unselected.status_code, 409)
+        unsafe = await api.post(url, headers=headers, json={**move, "path": "Archive/../Inbox"})
+        self.assertEqual(unsafe.status_code, 422)
+        self.assertEqual((await api.post(url, headers=headers, json=move)).status_code, 202)
+        async with asyncio.timeout(3):
+            while True:
+                status = (await api.get(f"/api/v1/jobs/{job_id}", headers=headers)).json()
+                if status["state"] == "succeeded":
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual([note["path"] for note in status["documents"]], ["Inbox", "Archive"])
+        self.assertEqual(status["document_path"], "Inbox")
+        self.assertEqual(len(list(archive.glob("*.md"))), 1)
+        self.assertEqual(len(list((root / "vault" / "Inbox").glob("*.md"))), 1)
+        self.assertEqual((await api.post(url, headers=headers, json={**move, "path": "Missing"})).status_code, 202)
+        async with asyncio.timeout(3):
+            while True:
+                status = (await api.get(f"/api/v1/jobs/{job_id}", headers=headers)).json()
+                if status["state"] == "succeeded":
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual(status["control_error"], "move_destination_not_found")
+        self.assertEqual([note["path"] for note in status["documents"]], ["Inbox", "Archive"])

@@ -1,5 +1,6 @@
 """Archive capture batches using a durable plan shared by both workers."""
 
+import asyncio
 import json
 from uuid import UUID, uuid5
 
@@ -76,5 +77,26 @@ async def process_capture(job, client, notes, llm, vlm, media_enabled, store):
 
 
 def completed_documents(rows):
-    return [{"document_id": row["document_id"], "title": row["title"], "path": row["path"],
+    return [{"note_index": int(row["note_key"]) + 1, "document_id": row["document_id"],
+             "title": row["title"], "path": row["path"],
              "tags": json.loads(row["tags"])} for row in rows if row["state"] == "succeeded"]
+
+
+async def apply_move(job, notes, list_notes, finish):
+    index = job.get("control_note") or 1
+    try:
+        groups = await list_notes(job["id"])
+        target = next((row for row in groups if row["note_key"] == str(index - 1)
+                       and row["state"] == "succeeded"), None)
+        capture_id = str(target["id"] if target else job["id"])
+        document = target["document_id"] if target else job["document_id"]
+        if not document or (index != 1 and target is None):
+            raise ProcessingError("move_note_not_found", retry=False)
+        async with asyncio.timeout(30):
+            moved = await notes.move_note(capture_id, document, job["control_path"])
+    except ProcessingError as error:
+        await finish(job, error=str(error), retry=error.retry)
+    except (OSError, TimeoutError):
+        await finish(job, error="move_unavailable")
+    else:
+        await finish(job, document=moved)

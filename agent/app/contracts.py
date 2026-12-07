@@ -36,6 +36,33 @@ class Capture(BaseModel):
     reply_to: Annotated[str, Field(max_length=512)] = ""
 
 
+class Correction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    command: Annotated[str, Field(max_length=16)]
+    path: Annotated[str | None, Field(max_length=256)] = None
+    note_index: Annotated[int | None, Field(strict=True, ge=1, le=9)] = None
+    reply_to: Annotated[str, Field(max_length=512)] = ""
+
+
+def prepare_move(correction: Correction, gateway: bool) -> str:
+    if correction.command in {"split", "merge"}:
+        raise HTTPException(501, "manual split and merge are not available")
+    if correction.command != "move":
+        raise HTTPException(422, "unsupported command")
+    if gateway != bool(correction.reply_to) or (
+        gateway and not re.fullmatch(r"[^:\s]+:FriendMessage:[^\s\x00-\x1f]+", correction.reply_to)
+    ):
+        raise HTTPException(422, "invalid reply target")
+    path = (correction.path or "").strip().removeprefix("/").removesuffix("/")
+    if not path or any(
+        not part or part != part.strip() or part.startswith(".") or part.endswith(".")
+        or re.search(r'[\\:*?"<>|\x00-\x1f\x7f]', part)
+        for part in path.split("/")
+    ):
+        raise HTTPException(422, "invalid destination path")
+    return path
+
+
 def prepare(capture: Capture, gateway: bool):
     if capture.reply_to and (
         not gateway or not re.fullmatch(r"[^:\s]+:FriendMessage:[^\s\x00-\x1f]+", capture.reply_to)

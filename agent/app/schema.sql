@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS capture_jobs (
     control_command text,
     control_path text,
     control_requested_at timestamptz,
+    control_note integer,
+    control_error text,
     warning text,
     error text,
     notify_attempts integer NOT NULL DEFAULT 0,

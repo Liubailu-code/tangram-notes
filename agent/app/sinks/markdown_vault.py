@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -161,11 +162,18 @@ class MarkdownVaultSink:
                 raise NoteSinkError("note_not_found")
             if not path:
                 return row[0]
+            indexed = self.root / row[0]
+            if indexed.is_symlink():
+                raise NoteSinkError("move_note_not_found")
             source = self._safe_relative(row[0])
             destination_dir = self._safe_relative(path)
-            destination_dir.mkdir(parents=True, exist_ok=True)
+            if not destination_dir.is_dir():
+                raise NoteSinkError("move_destination_not_found")
             destination = destination_dir / source.name
-            await asyncio.to_thread(source.replace, destination)
+            try:
+                await asyncio.to_thread(self._move_file, source, destination, key)
+            except FileExistsError:
+                raise NoteSinkError("move_destination_conflict") from None
             db = sqlite3.connect(self.db_path)
             try:
                 db.execute("UPDATE notes_fts SET path=? WHERE capture_id=?",
@@ -174,3 +182,28 @@ class MarkdownVaultSink:
             finally:
                 db.close()
             return destination.relative_to(self.root).as_posix()
+
+    @staticmethod
+    def _move_file(source, destination, key):
+        def belongs_to_capture(path):
+            with path.open("rb") as file:
+                return (file.readline(8).rstrip() == b"---"
+                        and file.readline(256).rstrip() == f"capture_id: {key}".encode())
+
+        if destination.is_symlink():
+            raise FileExistsError(destination)
+        if source.is_file():
+            if not belongs_to_capture(source):
+                raise NoteSinkError("move_note_not_found")
+            if source == destination:
+                return
+            # Unlike rename/replace, link cannot overwrite a file created concurrently.
+            if not destination.exists() or not destination.samefile(source):
+                os.link(source, destination)
+            source.unlink()
+            return
+        if destination.is_file():
+            if belongs_to_capture(destination):
+                return  # File moved before the index or job update committed.
+            raise FileExistsError(destination)
+        raise NoteSinkError("move_note_not_found")

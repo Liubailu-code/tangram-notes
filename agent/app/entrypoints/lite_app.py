@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hmac
 import os
+import sqlite3
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,11 +15,11 @@ from uuid import UUID
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 
-from ..contracts import capture_body, prepare
-from ..core.orchestrator import completed_documents, process_capture
+from ..contracts import Correction, capture_body, prepare, prepare_move
+from ..core.orchestrator import apply_move, completed_documents, process_capture
 from ..notifications import deliver_notice
 from ..processing import Model, ProcessingError, SiYuan
-from ..sinks import MarkdownVaultSink, Note
+from ..sinks import MarkdownVaultSink, Note, NoteSinkError
 from ..stores import AssetSpool, SQLiteJobStore
 
 
@@ -39,8 +40,13 @@ class _MarkdownNotes:
     async def search_related(self, query, k=2):
         return await self.sink.search_related(query, k)
 
-    async def reorganize(self, key, *, path=None, merge_into=None):
-        return await self.sink.reorganize(key, path=path, merge_into=merge_into)
+    async def move_note(self, capture_id, _document, path):
+        try:
+            return await self.sink.reorganize(capture_id, path=path)
+        except NoteSinkError as error:
+            raise ProcessingError(str(error), retry=False) from error
+        except sqlite3.Error as error:
+            raise ProcessingError("move_index_unavailable") from error
 
     async def health_check(self):
         return await self.sink.health_check()
@@ -102,16 +108,15 @@ class _LiteRuntime:
                 await self.store.wakeup.wait(1)
                 self.store.spool.cleanup()
                 continue
+            if job.get("control_command") == "move":
+                await apply_move(job, notes, self.store.list_notes, self.store.finish_move)
+                continue
             resolved = dict(job)
             resolved["images"] = [self.store.spool.get(digest) for digest in job.get("images", [])]
             resolved["pool"] = None
             try:
                 async with asyncio.timeout(1740):
-                    if resolved.get("control_command") == "move":
-                        document = await notes.reorganize(str(resolved["id"]), path=resolved.get("control_path"))
-                        resolved["note_path"] = resolved.get("control_path")
-                        warning = resolved.get("warning")
-                    elif resolved.get("control_command") in {"split", "merge"}:
+                    if resolved.get("control_command") in {"split", "merge"}:
                         document = resolved.get("document_id")
                         warning = ",".join(filter(None, [resolved.get("warning"), "correction_reprocess_required"]))
                     else:
@@ -207,7 +212,7 @@ async def status(job_id: UUID, request: Request):
         raise HTTPException(404, "job not found")
     result = {key: row.get(key) for key in ("id", "state", "attempts", "document_id", "document_title",
                                            "document_path", "document_tags", "group_count", "group_reason",
-                                           "warning", "error")}
+                                           "warning", "error", "control_error")}
     groups = await runtime.store.list_notes(job_id)
     if len(groups) > 1:
         result["documents"] = completed_documents(groups)
@@ -215,24 +220,13 @@ async def status(job_id: UUID, request: Request):
 
 
 @app.post("/api/v1/jobs/{job_id}/command", status_code=202)
-async def command(job_id: UUID, request: Request):
+async def command(job_id: UUID, request: Request, payload: Correction):
     gateway = _scope(request) == "gateway"
-    try:
-        payload = await request.json()
-        command_name = str(payload.get("command", "")).lower()
-        path = str(payload.get("path", "")).strip() or None
-    except (ValueError, AttributeError, TypeError):
-        raise HTTPException(422, "invalid command payload") from None
-    if command_name not in {"split", "merge", "move"}:
-        raise HTTPException(422, "unsupported command")
-    if command_name != "move":
-        raise HTTPException(501, "manual split and merge are not available")
-    if command_name == "move" and (not path or len(path) > 256 or ".." in path):
-        raise HTTPException(422, "invalid destination path")
+    path = prepare_move(payload, gateway)
     row = await runtime.store.get(str(job_id))
-    if not row or bool(row.get("reply_to")) != gateway:
+    if not row or row["reply_to"] != payload.reply_to:
         raise HTTPException(404, "job not found")
-    updated = await runtime.store.command(str(job_id), command_name, path)
+    updated = await runtime.store.move(str(job_id), path, payload.note_index, payload.reply_to)
     if not updated:
-        raise HTTPException(409, "job is no longer editable")
-    return {"id": str(updated["id"]), "state": updated["state"], "command": command_name}
+        raise HTTPException(409, "select a completed note by its index")
+    return {"id": str(updated["id"]), "state": updated["state"], "command": "move"}

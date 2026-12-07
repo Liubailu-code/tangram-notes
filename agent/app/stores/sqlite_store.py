@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS capture_batches (
     control_command TEXT,
     control_path TEXT,
     control_requested_at REAL,
+    control_note INTEGER,
+    control_error TEXT,
     warning TEXT,
     error TEXT,
     notify_attempts INTEGER NOT NULL DEFAULT 0,
@@ -100,6 +102,8 @@ class SQLiteJobStore:
                 "control_command": "ALTER TABLE capture_batches ADD COLUMN control_command TEXT",
                 "control_path": "ALTER TABLE capture_batches ADD COLUMN control_path TEXT",
                 "control_requested_at": "ALTER TABLE capture_batches ADD COLUMN control_requested_at REAL",
+                "control_note": "ALTER TABLE capture_batches ADD COLUMN control_note INTEGER",
+                "control_error": "ALTER TABLE capture_batches ADD COLUMN control_error TEXT",
                 "image_batch": "ALTER TABLE capture_batches ADD COLUMN image_batch INTEGER NOT NULL DEFAULT 0",
             }
             for name, statement in migrations.items():
@@ -208,9 +212,13 @@ class SQLiteJobStore:
         now = time.time()
         conn.execute("BEGIN IMMEDIATE")
         try:
-            conn.execute("""UPDATE capture_batches SET state='failed', error='lease_expired',
-                          lease_id=NULL, lease_until=NULL,
-                          notify_after=CASE WHEN reply_to<>'' THEN ? END
+            conn.execute("""UPDATE capture_batches SET
+                          state=CASE WHEN control_command='move' THEN 'succeeded' ELSE 'failed' END,
+                          error=CASE WHEN control_command='move' THEN error ELSE 'lease_expired' END,
+                          control_error=CASE WHEN control_command='move' THEN 'lease_expired' ELSE control_error END,
+                          control_command=NULL, lease_id=NULL, lease_until=NULL,
+                          notify_after=CASE WHEN control_command IS NOT 'move' AND reply_to<>'' THEN ?
+                                            ELSE notify_after END
                           WHERE state='running' AND lease_until<=? AND attempts>=3""", (now, now))
             row = conn.execute("""SELECT * FROM capture_batches WHERE
                 (state='queued' AND available_at<=?) OR
@@ -309,6 +317,7 @@ class SQLiteJobStore:
         now = time.time()
         row = conn.execute("""SELECT * FROM capture_batches WHERE notified_at IS NULL
             AND notify_after IS NOT NULL AND notify_after<=? AND notify_attempts<5
+            AND state IN ('succeeded','failed')
             ORDER BY notify_after LIMIT 1""", (now,)).fetchone()
         if row is None:
             return None
@@ -349,24 +358,51 @@ class SQLiteJobStore:
         async with self._lock:
             return await asyncio.to_thread(self._recent_sync, limit)
 
-    def _command_sync(self, job_id: str, command_name: str, path: str | None):
-        if command_name not in {"split", "merge", "move"}:
-            raise ValueError("unsupported command")
-        conn = self._open()
-        row = conn.execute("""UPDATE capture_batches SET control_command=?,control_path=?,
-            control_requested_at=?,state=CASE WHEN state='succeeded' THEN 'queued' ELSE state END,
-            available_at=? WHERE id=? AND state='succeeded' AND document_id IS NOT NULL AND group_count=1""",
-                           (command_name, path, time.time(), time.time(), str(job_id)))
-        if not row.rowcount:
-            return None
-        return conn.execute("SELECT id,state,reply_to FROM capture_batches WHERE id=?", (str(job_id),)).fetchone()
+    def _move_sync(self, job_id, path, note_index, reply_to):
+        now = time.time()
+        return self._open().execute("""UPDATE capture_batches
+            SET control_command='move', control_path=?, control_note=?2, control_error=NULL,
+                control_requested_at=?3, state='queued', attempts=0, available_at=?3
+            WHERE id=?4 AND reply_to=?5 AND state='succeeded' AND document_id IS NOT NULL
+              AND (group_count=1 AND COALESCE(?2,1)=1 OR group_count>1 AND ?2 BETWEEN 1 AND group_count)
+            RETURNING id,state""", (path, note_index, now, str(job_id), reply_to)).fetchone()
 
-    async def command(self, job_id: str, command_name: str, path: str | None = None):
+    async def move(self, job_id, path, note_index, reply_to):
         async with self._lock:
-            row = await asyncio.to_thread(self._command_sync, job_id, command_name, path)
+            row = await asyncio.to_thread(self._move_sync, job_id, path, note_index, reply_to)
         if row:
             await self.wakeup.wake()
         return dict(row) if row else None
+
+    def _finish_move_sync(self, job, document, error, retry):
+        conn = self._open()
+        index = job["control_note"] or 1
+        pending = error is not None and retry and job["attempts"] < 3
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            now = time.time()
+            active = conn.execute("SELECT 1 FROM capture_batches WHERE id=? AND lease_id=? AND lease_until>?",
+                                  (job["id"], job["lease_id"], now)).fetchone()
+            if active:
+                if error is None:
+                    conn.execute("""UPDATE capture_notes SET document_id=?,path=?
+                        WHERE batch_id=? AND note_key=? AND state='succeeded'""",
+                                 (document, job["control_path"], job["id"], str(index - 1)))
+                primary = error is None and index == 1
+                conn.execute("""UPDATE capture_batches SET state=?,control_command=?,control_error=?,
+                    document_id=CASE WHEN ?4 THEN ?5 ELSE document_id END,
+                    document_path=CASE WHEN ?4 THEN control_path ELSE document_path END,
+                    lease_id=NULL,lease_until=NULL,available_at=? WHERE id=? AND lease_id=?""",
+                             ("queued" if pending else "succeeded", "move" if pending else None, error,
+                              primary, document, now + job["attempts"] * 30, job["id"], job["lease_id"]))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    async def finish_move(self, job, *, document=None, error=None, retry=True):
+        async with self._lock:
+            await asyncio.to_thread(self._finish_move_sync, job, document, error, retry)
 
 
 SQLiteStore = SQLiteJobStore

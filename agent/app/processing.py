@@ -117,13 +117,25 @@ class SiYuan:
                  "link": f"(({item.get('id', '')} \"{item.get('content', '')}\"))"}
                 for item in (blocks or []) if isinstance(item, dict)]
 
-    async def reorganize(self, key, *, path=None, merge_into=None):
-        if merge_into:
-            raise ProcessingError("siyuan_merge_requires_reprocess", retry=False)
-        if not path:
-            return key
-        await self.call("filetree/moveDoc", json={"fromID": key, "toID": path.strip("/")})
-        return key
+    async def move_note(self, _capture_id, document, path):
+        destination = f"/{path}"
+        source = await self.call("filetree/getHPathByID", json={"id": document})
+        if not isinstance(source, str) or not source.startswith("/"):
+            raise ProcessingError("move_note_not_found", retry=False)
+        if source.rsplit("/", 1)[0] == destination:
+            return document
+        if destination == source or destination.startswith(source + "/"):
+            raise ProcessingError("move_invalid_destination", retry=False)
+        ids = await self.call("filetree/getIDsByHPath", json={"notebook": self.notebook, "path": destination})
+        if not ids:
+            raise ProcessingError("move_destination_not_found", retry=False)
+        if not isinstance(ids, list) or len(ids) != 1 or not ID_PATTERN.fullmatch(str(ids[0])):
+            raise ProcessingError("move_destination_ambiguous", retry=False)
+        await self.call("filetree/moveDocsByID", json={"fromIDs": [document], "toID": ids[0]})
+        actual = await self.call("filetree/getHPathByID", json={"id": document})
+        if not isinstance(actual, str) or actual.rsplit("/", 1)[0] != destination:
+            raise ProcessingError("move_unconfirmed")
+        return document
 
     async def create(self, job, markdown):
         doc_id = await self.call("filetree/createDocWithMd", json={

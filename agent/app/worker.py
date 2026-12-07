@@ -1,12 +1,13 @@
 import asyncio
 import logging
 import os
+from functools import partial
 
 import httpx
 from redis.exceptions import RedisError
 
 from . import store
-from .core.orchestrator import process_capture
+from .core.orchestrator import apply_move, process_capture
 from .main import secret
 from .notifications import deliver_notice
 from .processing import ID_PATTERN, Model, ProcessingError, SiYuan
@@ -36,6 +37,7 @@ async def main():
         notes = SiYuan(client, token, notebook)
         llm, vlm = Model(client, "LLM"), Model(client, "VLM")
         batches = PostgresJobStore(pool)
+        finish_move = partial(store.finish_move, pool)
         while True:
             await notify(pool, client, callback)
             store.ASSET_SPOOL.cleanup()
@@ -46,15 +48,13 @@ async def main():
                 except (OSError, RedisError):
                     await asyncio.sleep(2)
                 continue
+            if job.get("control_command") == "move":
+                await apply_move(job, notes, batches.list_notes, finish_move)
+                continue
             payload = {**dict(job), "pool": pool}
             try:
                 async with asyncio.timeout(1740):
-                    if payload.get("control_command") == "move":
-                        doc = await notes.reorganize(str(payload.get("document_id") or payload["id"]),
-                                                     path=payload.get("control_path"))
-                        payload["note_path"] = payload.get("control_path")
-                        warning = payload.get("warning")
-                    elif payload.get("control_command") in {"split", "merge"}:
+                    if payload.get("control_command") in {"split", "merge"}:
                         doc = payload.get("document_id")
                         warning = ",".join(filter(None, [payload.get("warning"), "correction_reprocess_required"]))
                     else:

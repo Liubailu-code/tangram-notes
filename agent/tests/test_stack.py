@@ -228,7 +228,7 @@ class SQLiteBatchTests(unittest.IsolatedAsyncioTestCase):
         image, duplicate = await self.store.submit(("", "", session, [png()], "image"))
         self.assertFalse(duplicate)
         self.assertIsNone(await self.store.claim())
-        self.assertIsNone(await self.store.command(image["id"], "move", "Archive"))
+        self.assertIsNone(await self.store.move(image["id"], "Archive", None, session))
         self.now += 4
         await self.store.close()
         caption = ("caption", "", session, [], "caption")
@@ -277,6 +277,37 @@ class SQLiteBatchTests(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(os.getenv("TEST_POSTGRES") == "1", "requires isolated test PostgreSQL")
 class PostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def test_move_targets_one_note_and_preserves_archive_on_error(self):
+        session = f"qq:FriendMessage:{uuid4()}"
+        async with await store.connect() as pool:
+            await store.initialize(pool)
+            row, _ = await store.submit(pool, prepare(Capture(text="fixture", reply_to=session), gateway=True))
+            job_id = row["id"]
+            try:
+                job = await store.claim(pool)
+                first, second = uuid4(), uuid4()
+                self.assertEqual(job["id"], job_id)
+                self.assertTrue(await store.save_plan(pool, job, [(first, [0]), (second, [1])]))
+                for index, note in enumerate((first, second), 1):
+                    await store.save_note(pool, job, note, title=f"Note {index}", path="Inbox",
+                                          tags=(), warning=None, document=f"doc-{index}")
+                await store.finish(pool, job, document="doc-1", path="Inbox", group_count=2)
+                self.assertIsNone(await store.move(pool, job_id, "Archive", None, session))
+                self.assertIsNone(await store.move(pool, job_id, "Archive", 2, "qq:FriendMessage:other"))
+                self.assertIsNotNone(await store.move(pool, job_id, "Archive", 2, session))
+                await store.finish_move(pool, await store.claim(pool), document="moved-2")
+                self.assertIsNotNone(await store.move(pool, job_id, "Missing", 1, session))
+                await store.finish_move(pool, await store.claim(pool), error="move_destination_not_found", retry=False)
+                batch = await pool.fetchrow("SELECT * FROM capture_jobs WHERE id=$1", job_id)
+                self.assertEqual((batch["state"], batch["document_id"], batch["document_path"]),
+                                 ("succeeded", "doc-1", "Inbox"))
+                self.assertEqual(batch["control_error"], "move_destination_not_found")
+                notes = await store.list_notes(pool, job_id)
+                self.assertEqual([(note["document_id"], note["path"]) for note in notes],
+                                 [("doc-1", "Inbox"), ("moved-2", "Archive")])
+            finally:
+                await pool.execute("DELETE FROM capture_jobs WHERE id=$1", job_id)
+
     async def test_archive_plan_survives_lease_replacement(self):
         async with await store.connect() as pool:
             await store.initialize(pool)

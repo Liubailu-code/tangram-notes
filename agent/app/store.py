@@ -56,6 +56,8 @@ async def initialize(pool):
         await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_command text")
         await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_path text")
         await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_requested_at timestamptz")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_note integer")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_error text")
 
 
 async def submit(pool, capture):
@@ -129,24 +131,24 @@ async def wake(redis):
         LOG.warning("Redis wake-up unavailable; PostgreSQL polling will recover queued work")
 
 
-async def command(pool, job_id, command_name, path=None):
-    if command_name not in {"split", "merge", "move"}:
-        raise ValueError("unsupported command")
-    row = await pool.fetchrow(
-        """UPDATE capture_jobs SET control_command=$2, control_path=$3,
-                  control_requested_at=now(), state=CASE WHEN state='succeeded' THEN 'queued' ELSE state END,
-                  available_at=now()
-           WHERE id=$1 AND state='succeeded' AND document_id IS NOT NULL AND group_count=1
-           RETURNING id, state, reply_to""", job_id, command_name, path,
-    )
-    return row
+async def move(pool, job_id, path, note_index, reply_to):
+    return await pool.fetchrow(
+        """UPDATE capture_jobs SET control_command='move', control_path=$2, control_note=$3,
+                  control_error=NULL, control_requested_at=now(), state='queued', attempts=0, available_at=now()
+           WHERE id=$1 AND reply_to=$4 AND state='succeeded' AND document_id IS NOT NULL
+             AND (group_count=1 AND COALESCE($3,1)=1 OR group_count>1 AND $3 BETWEEN 1 AND group_count)
+           RETURNING id, state""", job_id, path, note_index, reply_to)
 
 
 async def claim(pool):
     async with pool.acquire() as connection, connection.transaction():
         await connection.execute(
-            """UPDATE capture_jobs SET state='failed', error='lease_expired', lease_id=NULL, lease_until=NULL,
-                 notify_after=CASE WHEN reply_to<>'' THEN now() END
+            """UPDATE capture_jobs SET state=CASE WHEN control_command='move' THEN 'succeeded' ELSE 'failed' END,
+                 error=CASE WHEN control_command='move' THEN error ELSE 'lease_expired' END,
+                 control_error=CASE WHEN control_command='move' THEN 'lease_expired' ELSE control_error END,
+                 control_command=NULL, lease_id=NULL, lease_until=NULL,
+                 notify_after=CASE WHEN control_command IS DISTINCT FROM 'move' AND reply_to<>'' THEN now()
+                                   ELSE notify_after END
                WHERE state='running' AND lease_until<=now() AND attempts>=3"""
         )
         row = await connection.fetchrow(
@@ -164,6 +166,8 @@ async def claim(pool):
         if row is None:
             return None
         hydrated = dict(row)
+        if hydrated["control_command"] == "move":
+            return hydrated
         try:
             refs = json.loads(hydrated.get("image_refs") or "[]")
         except (TypeError, json.JSONDecodeError):
@@ -194,6 +198,26 @@ async def finish(pool, job, *, document=None, warning=None, error=None, retry=Tr
 
 async def list_notes(pool, batch_id):
     return await pool.fetch("SELECT * FROM capture_notes WHERE batch_id=$1 ORDER BY note_key", batch_id)
+
+
+async def finish_move(pool, job, *, document=None, error=None, retry=True):
+    index = job["control_note"] or 1
+    pending = error is not None and retry and job["attempts"] < 3
+    async with pool.acquire() as connection, connection.transaction():
+        if not await _lock_batch_lease(connection, job):
+            return
+        if error is None:
+            await connection.execute("""UPDATE capture_notes SET document_id=$3, path=$4
+                WHERE batch_id=$1 AND note_key=$2 AND state='succeeded'""",
+                                     job["id"], str(index - 1), document, job["control_path"])
+        await connection.execute("""UPDATE capture_jobs SET
+            state=CASE WHEN $3 THEN 'queued' ELSE 'succeeded' END,
+            control_command=CASE WHEN $3 THEN control_command END, control_error=$4,
+            document_id=CASE WHEN $5 THEN $6 ELSE document_id END,
+            document_path=CASE WHEN $5 THEN control_path ELSE document_path END,
+            lease_id=NULL, lease_until=NULL, available_at=now()+attempts*interval '30 seconds'
+            WHERE id=$1 AND lease_id=$2""", job["id"], job["lease_id"], pending,
+                                 error, error is None and index == 1, document)
 
 
 async def _lock_batch_lease(connection, job):
@@ -229,6 +253,7 @@ async def claim_notice(pool):
     return await pool.fetchrow(
         """WITH next AS (
              SELECT id FROM capture_jobs WHERE notified_at IS NULL AND notify_after<=now()
+               AND state IN ('succeeded','failed')
                AND notify_attempts<5 ORDER BY notify_after LIMIT 1 FOR UPDATE SKIP LOCKED
            )
            UPDATE capture_jobs AS j SET notify_attempts=j.notify_attempts+1,
