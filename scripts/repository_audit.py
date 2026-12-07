@@ -7,7 +7,8 @@ FORBIDDEN = re.compile(
     r"(^|/)(data|backups|node_modules|dist|\.tmp|\.cache|repository-records)(/|$)"
     r"|(^|/)(feishu|gateway|processing)\.json$"
     r"|\.(db(?:-[^/]*)?|sqlite3?(?:-[^/]*)?|pem|key|p12|pfx|log|zip|tar\.gz)$"
-    r"|(^|/)\.env(?:\.(?!example$).*)?$",
+    r"|(^|/)\.env(?:\.(?!(?:example|(?:lite|full)\.example)$).*)?$"
+    r"|^(?:evolution_plan\.md|AGENTS\.md|\.workbuddy(?:/.*)?)$",
     re.I,
 )
 TOKEN_PATTERNS = {
@@ -27,7 +28,7 @@ def main():
         problems.append("No tracked files")
     for name in paths:
         if FORBIDDEN.search(name):
-            problems.append(f"{name}: tracked runtime or credential file")
+            problems.append(f"{name}: tracked local-only or credential file")
         content = (ROOT / name).read_bytes()
         if content.startswith(b"SQLite format 3\0"):
             problems.append(f"{name}: SQLite database content")
