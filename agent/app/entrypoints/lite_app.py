@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import hmac
 import os
 import sqlite3
@@ -20,6 +21,7 @@ from ..core.orchestrator import apply_move, apply_regroup, completed_documents, 
 from ..notifications import deliver_notice
 from ..processing import Model, ProcessingError, SiYuan
 from ..sinks import MarkdownVaultSink, Note, NoteSinkError
+from ..sinks.joplin import JoplinError, JoplinSink
 from ..stores import AssetSpool, SQLiteJobStore
 from ..web import PRIVATE_HEADERS, console_routes, require_personal
 
@@ -28,12 +30,19 @@ def _path(name: str, default: str) -> Path:
     return Path(os.getenv(name, default)).expanduser()
 
 
-class _MarkdownNotes:
-    def __init__(self, sink: MarkdownVaultSink):
+async def _sink_operation(operation):
+    try:
+        return await operation
+    except JoplinError as error:
+        raise ProcessingError(str(error), retry=error.retry) from None
+
+
+class _SinkNotes:
+    def __init__(self, sink: MarkdownVaultSink | JoplinSink):
         self.sink = sink
 
     async def existing(self, job):
-        return await self.sink.find_capture(str(job["id"]))
+        return await _sink_operation(self.sink.find_capture(str(job["id"])))
 
     async def list_taxonomy(self):
         return await self.sink.list_taxonomy()
@@ -53,14 +62,14 @@ class _MarkdownNotes:
         return await self.sink.health_check()
 
     async def asset(self, image):
-        digest = __import__("hashlib").sha256(image).hexdigest()
-        return await self.sink.upload_asset(image, f"capture-{digest}.jpg")
+        digest = hashlib.sha256(image).hexdigest()
+        return await _sink_operation(self.sink.upload_asset(image, f"capture-{digest}.jpg"))
 
     async def create(self, job, markdown):
         note = Note(title=job.get("note_title") or f"Capture {job['created_at']:%Y-%m-%d %H%M}",
                     markdown=markdown, capture_id=str(job["id"]),
                     path=job.get("note_path") or "Inbox", tags=tuple(job.get("note_tags") or ()))
-        return await self.sink.upsert_note(note, str(job["id"]))
+        return await _sink_operation(self.sink.upsert_note(note, str(job["id"])))
 
 
 class _LiteRuntime:
@@ -72,12 +81,11 @@ class _LiteRuntime:
         self.client: httpx.AsyncClient | None = None
         self.task: asyncio.Task | None = None
         self.notes = None
-        self.configured = False
+        self.notes_config_error = False
 
     async def start(self):
         await self.store.initialize()
         self.client = httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False)
-        self.configured = bool(os.getenv("NOTE_SINK", "markdown_vault"))
         self.task = asyncio.create_task(self.worker(), name="lite-note-worker")
 
     async def stop(self):
@@ -94,8 +102,14 @@ class _LiteRuntime:
         if sink_name == "siyuan":
             notes = SiYuan(self.client, os.getenv("SIYUAN_API_TOKEN", ""),
                            os.getenv("SIYUAN_DEFAULT_NOTEBOOK_ID", ""))
+        elif sink_name == "joplin":
+            try:
+                notes = _SinkNotes(JoplinSink(self.client))
+            except ValueError:
+                self.notes_config_error = True
+                return
         else:
-            notes = _MarkdownNotes(MarkdownVaultSink(_path("MARKDOWN_VAULT_PATH", "data/vault")))
+            notes = _SinkNotes(MarkdownVaultSink(_path("MARKDOWN_VAULT_PATH", "data/vault")))
         self.notes = notes
         llm, vlm = Model(self.client, "LLM"), Model(self.client, "VLM")
         media_enabled = os.getenv("MEDIA_ENABLED", "0") == "1"
@@ -187,6 +201,8 @@ async def setup(request: Request, response: Response):
 async def setup_check(request: Request, response: Response):
     require_personal(request, _scope)
     response.headers.update(PRIVATE_HEADERS)
+    if runtime.notes_config_error:
+        raise HTTPException(503, "sink configuration invalid")
     if runtime.notes is None:
         raise HTTPException(503, "worker is starting")
     try:
@@ -232,6 +248,8 @@ async def command(job_id: UUID, request: Request, payload: Correction):
     if not row or row["reply_to"] != payload.reply_to:
         raise HTTPException(404, "job not found")
     if payload.command == "move":
+        if os.getenv("NOTE_SINK", "markdown_vault").lower() == "joplin":
+            raise HTTPException(501, "note move is not supported by the Joplin sink")
         updated = await runtime.store.move(str(job_id), path, payload.note_index, payload.reply_to)
     else:
         updated = await runtime.store.regroup(str(job_id), payload.command, payload.reply_to)

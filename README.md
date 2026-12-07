@@ -24,7 +24,7 @@
 
 | 路线 | 适用场景 | 启动命令 |
 | --- | --- | --- |
-| Lite BYO-Notes | 已有思源、Obsidian、Logseq 或本地 Markdown 库 | `docker compose -f deploy/compose.lite.yml up -d` |
+| Lite BYO-Notes | 已有思源、Joplin、Obsidian、Logseq 或本地 Markdown 库 | `docker compose -f deploy/compose.lite.yml up -d` |
 | Full Self-Hosted | 需要 PostgreSQL/Redis/思源隔离全栈 | `docker compose -f deploy/compose.full.yml up -d` |
 
 Lite 使用 SQLite WAL 保存元数据，图片进入带 TTL 清理的本地 spool；
@@ -47,6 +47,15 @@ Lite 和 Full 的私聊截图收录都使用持久化批次。同一会话连发
 可筛选收录状态、查看分组与失败原因、重试失败任务。Lite 检查已配置的笔记后端，
 Full 检查 PostgreSQL。修改配置仍通过环境变量；控制台不保存或修改令牌。
 公网反代样例只开放收录接口，控制台保留在本地或经 SSH/VPN 访问。
+
+### Lite 接入 Joplin
+
+1. 在 Joplin Desktop 的 Web Clipper 设置中启用服务，记录显示的端口与授权令牌。
+2. 设置 `NOTE_SINK=joplin`、`JOPLIN_API_TOKEN` 和 `JOPLIN_NOTEBOOK_ID`。笔记本 ID 使用 [Joplin Data API 的笔记本列表](https://joplinapp.org/help/api/references/rest_api/#get-folders) 返回的 32 位十六进制 ID，不是名称。
+3. 在与 Joplin 同一台机器运行 Lite 时，`JOPLIN_BASE_URL` 默认是 `http://127.0.0.1:41184`。容器里的回环地址指向容器自身；若 Web Clipper 只监听宿主回环，直接在宿主运行 Lite（安装 `agent/requirements.txt` 后，在 `agent` 目录执行 `python -m uvicorn app.entrypoints.lite_app:app --host 127.0.0.1 --port 8000`），或配置受限的 HTTPS 转发。不要把 Web Clipper 暴露到公网；转发日志也不要保留查询参数。
+4. 启动后在本地控制台检查后端，再发一条带截图的测试收录。检查会验证令牌和目标笔记本，不会写入测试笔记。
+
+Joplin 归档固定写入上述笔记本；截图作为原生附件。任务重试不会覆盖用户已编辑的笔记。当前不支持 Joplin 的 `/move`、原生标签或关联笔记搜索。已经完成的收录不会因切换后端而迁移；切换前先处理完待归档任务。
 
 ## 为什么做这个项目
 
@@ -385,9 +394,9 @@ python scripts/repository_audit.py
 
 当前版本聚焦于**稳定、安全、低摩擦地跑通「多端收录 → 自动整理 → 思源沉淀」核心闭环**：
 
-- **当前支持**：文本 / Prompt、本地化截图（JPEG/PNG/WebP）、B 站公开单视频及 `b23.tv` 分享链；飞书 / 企业微信 / 可选 QQ / HTTPS 快捷指令入口；思源笔记 `/Inbox` 归档；任意 OpenAI 兼容 HTTPS LLM & VLM。
+- **当前支持**：文本 / Prompt、本地化截图（JPEG/PNG/WebP）、B 站公开单视频及 `b23.tv` 分享链；飞书 / 企业微信 / 可选 QQ / HTTPS 快捷指令入口；思源、Joplin（Lite）和本地 Markdown 库（Lite）归档；任意 OpenAI 兼容 HTTPS LLM & VLM。
 - **当前限制**：暂不处理视频关键帧抽取、付费/登录态/直播视频；普通网页链接目前按原文本收录，不自动抓取正文；素材在本地 spool 按 TTL 清理，部署者仍应制定备份与留存策略。
-- **欢迎共建的方向**：更多内容源解析（如网页正文剪藏、更多视频平台）、自动标签与多笔记本路由、多笔记后端适配（如 Obsidian / Notion / 本地 Markdown 仓库）等。
+- **欢迎共建的方向**：更多内容源解析、原生标签与多笔记本路由、更多笔记后端适配（如 Memos）等。
 
 ---
 
