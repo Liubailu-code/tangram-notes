@@ -1,6 +1,8 @@
-import logging
+import asyncio
 import json
+import logging
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -8,6 +10,7 @@ import asyncpg
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from .core.aggregator import append_text, available_at, fits_batch
 from .stores.base import AssetSpool
 
 WAKE_KEY = "capture:wake"
@@ -57,25 +60,65 @@ async def initialize(pool):
 
 async def submit(pool, capture):
     text, url, reply_to, images, digest = capture
-    new_id = uuid4()
-    assets = [ASSET_SPOOL.put(image) for image in images]
-    refs = [asset.digest for asset in assets]
     async with pool.acquire() as connection, connection.transaction():
+        if reply_to and not url:
+            # Serialize submissions in one conversation, including its first batch.
+            await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", reply_to)
+        duplicate = await connection.fetchrow("""SELECT id,state FROM capture_jobs WHERE digest=$1
+            UNION ALL SELECT j.id,j.state FROM capture_receipts r
+            JOIN capture_jobs j ON j.id=r.batch_id WHERE r.digest=$1 LIMIT 1""", digest)
+        if duplicate:
+            return duplicate, True
+
+        assets = await asyncio.to_thread(lambda: [ASSET_SPOOL.put(image) for image in images])
+        refs = [asset.digest for asset in assets]
+        now = await connection.fetchval("SELECT clock_timestamp()")
+        image_batch = bool(reply_to and not url and refs)
+        if reply_to and not url:
+            pending = await connection.fetchrow("""SELECT id,original_text,image_refs,created_at FROM capture_jobs
+                WHERE reply_to=$1 AND image_batch AND state='queued' AND attempts=0
+                AND control_command IS NULL AND available_at>$2
+                ORDER BY created_at DESC LIMIT 1 FOR UPDATE""", reply_to, now)
+            if pending:
+                combined = append_text(pending["original_text"], text)
+                combined_refs = json.loads(pending["image_refs"]) + refs
+                if fits_batch(combined, len(combined_refs)):
+                    job_id = pending["id"]
+                    due = _batch_due(now, pending["created_at"])
+                    await connection.execute("""UPDATE capture_jobs SET original_text=$2,image_refs=$3::jsonb,
+                        available_at=$4 WHERE id=$1""", job_id, combined, json.dumps(combined_refs), due)
+                    await connection.execute("INSERT INTO capture_receipts VALUES ($1,$2)", digest, job_id)
+                    await _register_assets(connection, assets)
+                    return {"id": job_id, "state": "queued", "batched": True}, False
+                if image_batch:
+                    await connection.execute("UPDATE capture_jobs SET available_at=$2 WHERE id=$1",
+                                             pending["id"], now)
+
         row = await connection.fetchrow(
-            """INSERT INTO capture_jobs (id, digest, original_text, video_url, reply_to, image_refs)
-               VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+            """INSERT INTO capture_jobs
+               (id,digest,original_text,video_url,reply_to,image_refs,available_at,image_batch,created_at)
+               VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
                ON CONFLICT (digest) DO NOTHING RETURNING id, state""",
-            new_id, digest, text, url, reply_to, json.dumps(refs),
+            uuid4(), digest, text, url, reply_to, json.dumps(refs),
+            _batch_due(now, now) if image_batch else now, image_batch, now,
         )
         if row:
-            for asset in assets:
-                await connection.execute(
-                    """INSERT INTO capture_assets (digest, spool_path, size_bytes)
-                       VALUES ($1, $2, $3) ON CONFLICT (digest) DO NOTHING""",
-                    asset.digest, str(asset.path), asset.size,
-                )
+            await _register_assets(connection, assets)
             return row, False
         return await connection.fetchrow("SELECT id, state FROM capture_jobs WHERE digest=$1", digest), True
+
+
+def _batch_due(now, started_at):
+    return datetime.fromtimestamp(available_at(now.timestamp(), started_at.timestamp()), UTC)
+
+
+async def _register_assets(connection, assets):
+    for asset in sorted(assets, key=lambda asset: asset.digest):
+        await connection.execute(
+            """INSERT INTO capture_assets (digest, spool_path, size_bytes)
+               VALUES ($1, $2, $3) ON CONFLICT (digest) DO NOTHING""",
+            asset.digest, str(asset.path), asset.size,
+        )
 
 
 async def wake(redis):
@@ -93,7 +136,7 @@ async def command(pool, job_id, command_name, path=None):
         """UPDATE capture_jobs SET control_command=$2, control_path=$3,
                   control_requested_at=now(), state=CASE WHEN state='succeeded' THEN 'queued' ELSE state END,
                   available_at=now()
-           WHERE id=$1 AND state IN ('queued','running','succeeded')
+           WHERE id=$1 AND state='succeeded' AND document_id IS NOT NULL
            RETURNING id, state, reply_to""", job_id, command_name, path,
     )
     return row

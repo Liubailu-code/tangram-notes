@@ -25,7 +25,15 @@ CREATE TABLE IF NOT EXISTS capture_jobs (
     notify_attempts integer NOT NULL DEFAULT 0,
     notify_after timestamptz,
     notified_at timestamptz,
+    image_batch boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS image_batch boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS capture_image_window_idx ON capture_jobs (reply_to, created_at DESC)
+    WHERE image_batch AND state='queued' AND attempts=0;
+CREATE TABLE IF NOT EXISTS capture_receipts (
+    digest text PRIMARY KEY,
+    batch_id uuid NOT NULL REFERENCES capture_jobs(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS capture_work_idx ON capture_jobs (available_at, created_at)
     WHERE state IN ('queued', 'running');

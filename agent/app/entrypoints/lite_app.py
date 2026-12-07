@@ -15,6 +15,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 
 from ..contracts import capture_body, prepare
+from ..notifications import deliver_notice
 from ..processing import Model, ProcessingError, SiYuan, process
 from ..sinks import MarkdownVaultSink, Note
 from ..stores import AssetSpool, SQLiteJobStore
@@ -90,7 +91,11 @@ class _LiteRuntime:
         self.notes = notes
         llm, vlm = Model(self.client, "LLM"), Model(self.client, "VLM")
         media_enabled = os.getenv("MEDIA_ENABLED", "0") == "1"
+        callback = os.getenv("ASTRBOT_CALLBACK_TOKEN", "")
         while True:
+            if len(callback) >= 32 and (notice := await self.store.claim_notice()):
+                if await deliver_notice(self.client, callback, notice):
+                    await self.store.mark_notified(notice["id"])
             job = await self.store.claim()
             if not job:
                 await self.store.wakeup.wait(1)
@@ -187,7 +192,10 @@ async def ingest(request: Request):
     gateway = _scope(request) == "gateway"
     capture = prepare(await capture_body(request), gateway=gateway)
     row, duplicate = await runtime.store.submit(capture)
-    return {"id": str(row["id"]), "state": row["state"], "duplicate": duplicate}
+    result = {"id": str(row["id"]), "state": row["state"], "duplicate": duplicate}
+    if "batched" in row:
+        result["batched"] = row["batched"]
+    return result
 
 
 @app.get("/api/v1/jobs/{job_id}")

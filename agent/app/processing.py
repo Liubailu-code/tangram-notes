@@ -9,6 +9,7 @@ import re
 import time
 import warnings
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 from PIL import Image, UnidentifiedImageError
@@ -79,7 +80,7 @@ class SiYuan:
         return f"/{note_path}/{job['created_at']:%Y-%m-%d} {job['id']}"
 
     def document_id(self, job):
-        suffix = hashlib.sha256(job["id"].bytes).hexdigest()[:7]
+        suffix = hashlib.sha256(UUID(str(job["id"])).bytes).hexdigest()[:7]
         return f"{job['created_at']:%Y%m%d%H%M%S}-{suffix}"
 
     async def existing(self, job):
@@ -198,7 +199,7 @@ async def process(job, client, notes, llm, vlm, media_enabled):
                 warnings_found.append("web_clip_unavailable")
             else:
                 if clipped:
-                    sections.extend(("## 网页剪藏", clipped))
+                    sections.extend(("## 网页剪藏", literal(clipped)))
                     source = f"{source}\n{clipped}"
     if source:
         sections.extend(("## 原始内容", literal(source)))

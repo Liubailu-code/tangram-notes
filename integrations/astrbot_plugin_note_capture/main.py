@@ -219,12 +219,13 @@ class NoteCapture(Star):
         except (ClientError, TimeoutError, ValueError):
             yield event.plain_result("未能确认收录，请稍后重试。")
             return
+        self.last_jobs[origin] = result["id"]
+        if result.get("batched"):
+            return
         if result["duplicate"]:
-            self.last_jobs[origin] = result["id"]
             descriptions = {
                 "succeeded": "已写入思源笔记", "queued": "已排队", "running": "正在处理", "failed": "上次处理失败",
             }
             yield event.plain_result(f"已收录过：{descriptions.get(result['state'], '已登记')}。")
         else:
-            self.last_jobs[origin] = result["id"]
             yield event.plain_result("已接收，后台处理中。")

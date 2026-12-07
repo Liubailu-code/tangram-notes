@@ -94,7 +94,10 @@ async def ingest(request: Request):
                 await store.wake(app.state.redis)
         except TimeoutError:
             pass  # The committed job is also picked up by the database poller.
-    return {"id": str(row["id"]), "state": row["state"], "duplicate": duplicate}
+    result = {"id": str(row["id"]), "state": row["state"], "duplicate": duplicate}
+    if "batched" in row:
+        result["batched"] = row["batched"]
+    return result
 
 
 @app.get("/api/v1/jobs/{job_id}")

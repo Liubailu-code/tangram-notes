@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, Sequence
-from uuid import UUID
+from uuid import UUID, uuid4
 
 
 @dataclass(frozen=True)
@@ -49,10 +49,12 @@ class AssetSpool:
             raise TypeError("asset data must be bytes")
         digest = hashlib.sha256(data).hexdigest()
         target = self._safe_path(digest, suffix)
-        if not target.exists():
-            temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-            temporary.write_bytes(data)
+        try:
+            os.utime(target, None)
+        except FileNotFoundError:
+            temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
             try:
+                temporary.write_bytes(data)
                 os.replace(temporary, target)
             finally:
                 temporary.unlink(missing_ok=True)

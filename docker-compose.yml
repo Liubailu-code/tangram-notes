@@ -85,7 +85,6 @@ services:
       GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-}
       ASSET_SPOOL_PATH: /data/agent/spool
       ASSET_TTL_SECONDS: ${ASSET_TTL_SECONDS:-172800}
-      WEB_CLIPPER_ENABLED: ${WEB_CLIPPER_ENABLED:-1}
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_started}
@@ -109,7 +108,7 @@ services:
       SIYUAN_BASE_URL: ${SIYUAN_BASE_URL:-}
       ASSET_SPOOL_PATH: /data/agent/spool
       ASSET_TTL_SECONDS: ${ASSET_TTL_SECONDS:-172800}
-      WEB_CLIPPER_ENABLED: ${WEB_CLIPPER_ENABLED:-1}
+      WEB_CLIPPER_ENABLED: ${WEB_CLIPPER_ENABLED:-0}
       ASR_BASE_URL: ${ASR_BASE_URL:-}
       ASR_API_KEY: ${ASR_API_KEY:-}
       ASR_MODEL: ${ASR_MODEL:-whisper-1}

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Sequence
 from uuid import uuid4
 
+from ..core.aggregator import append_text, available_at, fits_batch
 from .base import AssetSpool, InMemoryWakeupBus
 
 
@@ -41,12 +42,17 @@ CREATE TABLE IF NOT EXISTS capture_batches (
     notify_attempts INTEGER NOT NULL DEFAULT 0,
     notify_after REAL,
     notified_at REAL,
+    image_batch INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS capture_work_idx ON capture_batches (available_at, created_at)
     WHERE state IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS capture_notify_idx ON capture_batches (notify_after)
     WHERE notify_after IS NOT NULL AND notified_at IS NULL;
+CREATE TABLE IF NOT EXISTS capture_receipts (
+    digest TEXT PRIMARY KEY,
+    batch_id TEXT NOT NULL REFERENCES capture_batches(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS capture_notes (
     id TEXT PRIMARY KEY,
     batch_id TEXT NOT NULL REFERENCES capture_batches(id) ON DELETE CASCADE,
@@ -90,12 +96,16 @@ class SQLiteJobStore:
                 "control_command": "ALTER TABLE capture_batches ADD COLUMN control_command TEXT",
                 "control_path": "ALTER TABLE capture_batches ADD COLUMN control_path TEXT",
                 "control_requested_at": "ALTER TABLE capture_batches ADD COLUMN control_requested_at REAL",
+                "image_batch": "ALTER TABLE capture_batches ADD COLUMN image_batch INTEGER NOT NULL DEFAULT 0",
             }
             for name, statement in migrations.items():
                 if name not in columns:
                     self._connection.execute(statement)
             self._connection.execute("UPDATE capture_batches SET state='queued' WHERE state IS NULL")
             self._connection.execute("UPDATE capture_batches SET attempts=0 WHERE attempts IS NULL")
+            self._connection.execute("""CREATE INDEX IF NOT EXISTS capture_image_window_idx
+                ON capture_batches (reply_to, created_at DESC)
+                WHERE image_batch=1 AND state='queued' AND attempts=0""")
         return self._connection
 
     async def initialize(self) -> None:
@@ -118,26 +128,52 @@ class SQLiteJobStore:
     def _submit_sync(self, capture: Sequence[Any]) -> tuple[dict[str, Any], bool]:
         conn = self._open()
         text, url, reply_to, images, digest = self._capture(capture)
-        refs = [self.spool.put(image, suffix=".bin").digest for image in images]
-        now = time.time()
-        job_id = str(uuid4())
         conn.execute("BEGIN IMMEDIATE")
         try:
-            row = conn.execute("SELECT id,state FROM capture_batches WHERE digest=?", (digest,)).fetchone()
-            if row:
-                conn.execute("COMMIT")
-                return dict(row), True
-            conn.execute(
-                """INSERT INTO capture_batches
-                   (id,digest,original_text,video_url,reply_to,image_refs,state,attempts,
-                    available_at,notify_attempts,created_at)
-                   VALUES (?,?,?,?,?,?, 'queued', 0, ?, 0, ?)""",
-                (job_id, digest, text, url, reply_to, json.dumps(refs), now, now),
-            )
+            result = self._submit_transaction(conn, text, url, reply_to, images, digest)
             conn.execute("COMMIT")
+            return result
         except Exception:
             conn.execute("ROLLBACK")
             raise
+
+    def _submit_transaction(self, conn, text, url, reply_to, images, digest):
+        row = conn.execute("""SELECT id,state FROM capture_batches WHERE digest=?
+            UNION ALL SELECT b.id,b.state FROM capture_receipts r
+            JOIN capture_batches b ON b.id=r.batch_id WHERE r.digest=? LIMIT 1""", (digest, digest)).fetchone()
+        if row:
+            return dict(row), True
+
+        refs = [self.spool.put(image).digest for image in images]
+        now = time.time()
+        image_batch = bool(reply_to and not url and refs)
+        if reply_to and not url:
+            pending = conn.execute("""SELECT id,original_text,image_refs,created_at FROM capture_batches
+                WHERE reply_to=? AND image_batch=1 AND state='queued' AND attempts=0
+                AND control_command IS NULL AND available_at>?
+                ORDER BY created_at DESC LIMIT 1""", (reply_to, now)).fetchone()
+            if pending:
+                combined = append_text(pending["original_text"], text)
+                combined_refs = json.loads(pending["image_refs"]) + refs
+                if fits_batch(combined, len(combined_refs)):
+                    job_id = pending["id"]
+                    conn.execute("""UPDATE capture_batches SET original_text=?,image_refs=?,available_at=?
+                        WHERE id=?""", (combined, json.dumps(combined_refs),
+                                        available_at(now, pending["created_at"]), job_id))
+                    conn.execute("INSERT INTO capture_receipts VALUES (?,?)", (digest, job_id))
+                    return {"id": job_id, "state": "queued", "batched": True}, False
+                if image_batch:
+                    conn.execute("UPDATE capture_batches SET available_at=? WHERE id=?", (now, pending["id"]))
+
+        job_id = str(uuid4())
+        conn.execute(
+            """INSERT INTO capture_batches
+               (id,digest,original_text,video_url,reply_to,image_refs,state,attempts,
+                available_at,notify_attempts,image_batch,created_at)
+               VALUES (?,?,?,?,?,?, 'queued', 0, ?, 0, ?, ?)""",
+            (job_id, digest, text, url, reply_to, json.dumps(refs),
+             available_at(now, now) if image_batch else now, image_batch, now),
+        )
         return {"id": job_id, "state": "queued"}, False
 
     async def submit(self, capture: Sequence[Any]) -> tuple[dict[str, Any], bool]:
@@ -235,6 +271,13 @@ class SQLiteJobStore:
         async with self._lock:
             return await asyncio.to_thread(self._notice_sync)
 
+    def _mark_notified_sync(self, job_id: str) -> None:
+        self._open().execute("UPDATE capture_batches SET notified_at=? WHERE id=?", (time.time(), job_id))
+
+    async def mark_notified(self, job_id: str) -> None:
+        async with self._lock:
+            await asyncio.to_thread(self._mark_notified_sync, job_id)
+
     def _get_sync(self, job_id: str) -> dict[str, Any] | None:
         row = self._open().execute("SELECT * FROM capture_batches WHERE id=?", (str(job_id),)).fetchone()
         return self._row(row) if row else None
@@ -260,7 +303,7 @@ class SQLiteJobStore:
         conn = self._open()
         row = conn.execute("""UPDATE capture_batches SET control_command=?,control_path=?,
             control_requested_at=?,state=CASE WHEN state='succeeded' THEN 'queued' ELSE state END,
-            available_at=? WHERE id=? AND state IN ('queued','running','succeeded')""",
+            available_at=? WHERE id=? AND state='succeeded' AND document_id IS NOT NULL""",
                            (command_name, path, time.time(), time.time(), str(job_id)))
         if not row.rowcount:
             return None

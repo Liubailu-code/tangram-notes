@@ -7,6 +7,7 @@ from redis.exceptions import RedisError
 
 from . import store
 from .main import secret
+from .notifications import deliver_notice
 from .processing import ID_PATTERN, Model, ProcessingError, SiYuan, process
 
 LOG = logging.getLogger(__name__)
@@ -15,16 +16,7 @@ LOG = logging.getLogger(__name__)
 async def notify(pool, client, token):
     if not token or not (notice := await store.claim_notice(pool)):
         return False
-    try:
-        res = await client.post(
-            "http://astrbot:8129/note-capture/result",
-            headers={"X-Callback-Token": token},
-            json={**dict(notice), "id": str(notice["id"])},
-        )
-        res.raise_for_status()
-    except httpx.HTTPError:
-        LOG.warning("Notification delivery pending for job %s", notice["id"])
-    else:
+    if await deliver_notice(client, token, notice):
         await pool.execute("UPDATE capture_jobs SET notified_at=now() WHERE id=$1", notice["id"])
     return True
 

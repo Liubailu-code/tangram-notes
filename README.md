@@ -31,6 +31,10 @@ Lite 使用 SQLite WAL 保存元数据，图片进入带 TTL 清理的本地 spo
 Markdown Sink 写入 Obsidian/Logseq 兼容的 Frontmatter 和 FTS5 索引。可先运行
 `scripts/setup.sh lite`（Windows 使用 `scripts/setup.ps1 -Route lite`）生成独立密钥。
 
+Lite 和 Full 的私聊截图收录都使用持久化批次。同一会话连发的截图和补充文字会合并，
+静默 6 秒后开始处理，最长等 20 秒，每批最多 9 张图；附加消息共用同一个任务 ID 和完成回执。
+普通 HTTP 收录、独立视频和没有待处理截图的纯文本不等待。
+
 启用模型后，整理器会输出结构化标题、目录、标签、摘要和 Markdown 正文，并根据
 目标 Sink 的已有目录/标签约束结果；低置信度内容回退到 `Inbox`。AstrBot 私聊中
 可用 `/status` 查看最近任务，`/move 目录` 请求移动，`/split` 或 `/merge` 记录批次修正。
@@ -266,7 +270,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 | 视频转写（可选） | `MEDIA_ENABLED`, `VIDEO_MAX_DURATION_SEC`, `WHISPER_MODEL_SIZE` | 开启 `media` 时 | 启用视频处理、最大时长（1–3600 秒）及 Whisper 模型规格（默认 `small`） |
 | AI 模型（可选） | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | 否 | OpenAI 兼容 HTTPS 文本摘要接口（全部留空即关闭） |
 | AI 模型（可选） | `VLM_BASE_URL`, `VLM_API_KEY`, `VLM_MODEL` | 否 | OpenAI 兼容 HTTPS 视觉识别接口（全部留空即关闭） |
-| 网页剪藏 | `WEB_CLIPPER_ENABLED` | 否 | 安全抓取 HTTPS 普通网页正文；默认开启，失败时保留原链接素材 |
+| 网页剪藏 | `WEB_CLIPPER_ENABLED` | 否 | 默认关闭。仅在信任提交者且网络已禁止访问内部服务时启用 HTTPS 抓取；关闭或失败时保留原链接 |
 | 云端转写（可选） | `ASR_BASE_URL`, `ASR_API_KEY`, `ASR_MODEL` | 否 | OpenAI Audio-compatible HTTPS 转写；留空时继续使用本地 media/字幕路径 |
 
 ---

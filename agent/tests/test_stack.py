@@ -6,6 +6,8 @@ import os
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -18,6 +20,7 @@ from app.contracts import MAX_BODY, Capture, prepare, video_url
 from app.main import app
 from app.media import allowed_host, public_address, transcribe_video
 from app.processing import Model, ProcessingError, SiYuan, literal, process
+from app.stores.sqlite_store import SQLiteJobStore
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -104,6 +107,16 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             result = await self.client.post(self.path, json={"text": "test"}, headers=self.headers)
             self.assertTrue(result.json()["duplicate"])
             wake.assert_not_awaited()
+
+    async def test_gateway_receives_batch_marker_for_appended_capture(self):
+        job = {"id": uuid4(), "state": "queued", "batched": True}
+        with patch("app.store.submit", return_value=(job, False)), patch("app.store.wake"):
+            result = await self.client.post(
+                self.path, headers={"X-Internal-Token": app.state.gateway_token},
+                json={"text": "caption", "reply_to": "qq:FriendMessage:fixture"},
+            )
+        self.assertEqual(result.status_code, 202)
+        self.assertEqual(result.json(), {**job, "id": str(job["id"]), "duplicate": False})
 
     async def test_slow_redis_does_not_prevent_receipt(self):
         async def slow(_):
@@ -197,8 +210,89 @@ class ProcessingTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(public_address(address))
 
 
+class SQLiteBatchTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "capture.sqlite3"
+        self.store = SQLiteJobStore(self.path)
+        self.addAsyncCleanup(self.store.close)
+        await self.store.initialize()
+        self.now = 1000.0
+        clock = patch("app.stores.sqlite_store.time", SimpleNamespace(time=lambda: self.now))
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    async def test_window_survives_restart_and_duplicate_does_not_extend_it(self):
+        session = "qq:FriendMessage:fixture"
+        image, duplicate = await self.store.submit(("", "", session, [png()], "image"))
+        self.assertFalse(duplicate)
+        self.assertIsNone(await self.store.claim())
+        self.assertIsNone(await self.store.command(image["id"], "move", "Archive"))
+        self.now += 4
+        await self.store.close()
+        caption = ("caption", "", session, [], "caption")
+        appended, duplicate = await self.store.submit(caption)
+        self.assertEqual(appended, {**image, "batched": True})
+        self.assertFalse(duplicate)
+        self.now += 5
+        self.assertEqual(await self.store.submit(caption), (image, True))
+        self.assertIsNone(await self.store.claim())
+        self.now += 1
+        claimed = await self.store.claim()
+        self.assertEqual((claimed["id"], claimed["original_text"]), (image["id"], "caption"))
+        self.assertEqual([self.store.spool.get(ref) for ref in claimed["images"]], [png()])
+        await self.store.finish(claimed, document="notes/test.md")
+        self.assertEqual((await self.store.claim_notice())["id"], image["id"])
+        await self.store.mark_notified(image["id"])
+        self.now += 121
+        self.assertIsNone(await self.store.claim_notice())
+        self.assertEqual(await self.store.submit(caption), ({**image, "state": "succeeded"}, True))
+
+    async def test_window_cap_and_session_isolation(self):
+        session = "qq:FriendMessage:fixture"
+        first, _ = await self.store.submit(("", "", session, [b"image"], "first"))
+        for _ in range(4):
+            self.now += 4
+            caption, _ = await self.store.submit((str(self.now), "", session, [], str(self.now)))
+            self.assertEqual(caption["id"], first["id"])
+        other, _ = await self.store.submit(("separate", "", "qq:FriendMessage:other", [], "other"))
+        video, _ = await self.store.submit(("", "https://b23.tv/example", session, [], "video"))
+        claimed = [await self.store.claim(), await self.store.claim()]
+        self.assertEqual({job["id"] for job in claimed}, {other["id"], video["id"]})
+        self.now += 3
+        self.assertIsNone(await self.store.claim())
+        self.now += 1
+        self.assertEqual((await self.store.claim())["id"], first["id"])
+
+    async def test_tenth_image_opens_a_new_batch(self):
+        session = "qq:FriendMessage:fixture"
+        receipts = [(await self.store.submit(("", "", session, [bytes([i])], str(i))))[0]
+                    for i in range(10)]
+        self.assertEqual(len({row["id"] for row in receipts[:9]}), 1)
+        self.assertNotEqual(receipts[0]["id"], receipts[9]["id"])
+        self.assertEqual(len((await self.store.claim())["images"]), 9)
+        self.assertIsNone(await self.store.claim())
+
+
 @unittest.skipUnless(os.getenv("TEST_POSTGRES") == "1", "requires isolated test PostgreSQL")
 class PostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def test_batch_concurrent_caption_receipts(self):
+        session = f"qq:FriendMessage:{uuid4()}"
+        async with await store.connect() as pool:
+            await store.initialize(pool)
+            image = prepare(Capture(images=[base64.b64encode(png()).decode()], reply_to=session), gateway=True)
+            first, _ = await store.submit(pool, image)
+            caption = prepare(Capture(text="caption", reply_to=session), gateway=True)
+            receipts = await asyncio.gather(*(store.submit(pool, caption) for _ in range(5)))
+            self.assertEqual(sum(not duplicate for _, duplicate in receipts), 1)
+            self.assertEqual({row["id"] for row, _ in receipts}, {first["id"]})
+            self.assertIsNone(await store.claim(pool))
+            await pool.execute("UPDATE capture_jobs SET available_at=now() WHERE id=$1", first["id"])
+            job = await store.claim(pool)
+            self.assertEqual((job["id"], job["original_text"], job["images"]), (first["id"], "caption", [png()]))
+            await pool.execute("DELETE FROM capture_jobs WHERE id=$1", first["id"])
+
     async def test_concurrent_submission_expired_lease_and_callback(self):
         async with await store.connect() as pool:
             await store.initialize(pool)
