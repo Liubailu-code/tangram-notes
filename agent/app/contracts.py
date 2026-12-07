@@ -9,6 +9,9 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .core.models import PreparedCapture
+from .extractors.audio import MAX_AUDIO_BYTES, audio_file_type
+
 MAX_IMAGE = 5 * 1024 * 1024
 MAX_BODY = 7 * 1024 * 1024
 VIDEO_LINK = re.compile(
@@ -33,6 +36,7 @@ class Capture(BaseModel):
     text: Annotated[str, Field(max_length=20000)] = ""
     url: Annotated[str, Field(max_length=2048)] = ""
     images: Annotated[list[str], Field(max_length=3)] = Field(default_factory=list)
+    audio: str = ""
     reply_to: Annotated[str, Field(max_length=512)] = ""
 
 
@@ -65,7 +69,7 @@ def prepare_correction(correction: Correction, gateway: bool) -> str | None:
     return path
 
 
-def prepare(capture: Capture, gateway: bool):
+def prepare(capture: Capture, gateway: bool) -> PreparedCapture:
     if capture.reply_to and (
         not gateway or not re.fullmatch(r"[^:\s]+:FriendMessage:[^\s\x00-\x1f]+", capture.reply_to)
     ):
@@ -82,8 +86,20 @@ def prepare(capture: Capture, gateway: bool):
             url = video_url(url)
     except ValueError:
         raise HTTPException(422, "unsupported video URL") from None
-    if not (text or url or capture.images):
+    if not (text or url or capture.images or capture.audio):
         raise HTTPException(422, "empty capture")
+    audio = None
+    if capture.audio:
+        if url or capture.images:
+            raise HTTPException(422, "audio cannot be combined with pictures or video")
+        try:
+            audio = base64.b64decode(capture.audio, validate=True)
+        except (ValueError, binascii.Error):
+            raise HTTPException(422, "invalid audio encoding") from None
+        if len(audio) > MAX_AUDIO_BYTES:
+            raise HTTPException(413, "audio size limit")
+        if not audio_file_type(audio):
+            raise HTTPException(422, "only WAV, Ogg and MP3 audio are accepted")
 
     images = []
     remaining = MAX_IMAGE
@@ -100,8 +116,10 @@ def prepare(capture: Capture, gateway: bool):
         images.append(image)
         remaining -= len(image)
     canonical = [text, url, capture.reply_to, [hashlib.sha256(image).hexdigest() for image in images]]
+    if audio:
+        canonical.append(hashlib.sha256(audio).hexdigest())
     digest = hashlib.sha256(json.dumps(canonical, ensure_ascii=True).encode()).hexdigest()
-    return text, url, capture.reply_to, images, digest
+    return PreparedCapture(text, url, capture.reply_to, images, digest, audio)
 
 
 async def capture_body(request: Request) -> Capture:

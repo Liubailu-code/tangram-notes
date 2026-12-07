@@ -12,6 +12,7 @@ from typing import Any, Sequence
 from uuid import uuid4
 
 from ..core.aggregator import append_text, available_at, fits_batch
+from ..core.models import PreparedCapture
 from ..core.revisions import note_key, output_revision
 from .base import AssetSpool, InMemoryWakeupBus
 
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS capture_batches (
     video_url TEXT NOT NULL DEFAULT '',
     reply_to TEXT NOT NULL DEFAULT '',
     image_refs TEXT NOT NULL DEFAULT '[]',
+    audio_ref TEXT,
     state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','succeeded','failed')),
     attempts INTEGER NOT NULL DEFAULT 0,
     available_at REAL NOT NULL,
@@ -110,6 +112,7 @@ class SQLiteJobStore:
                 "control_error": "ALTER TABLE capture_batches ADD COLUMN control_error TEXT",
                 "active_revision": "ALTER TABLE capture_batches ADD COLUMN active_revision TEXT NOT NULL DEFAULT ''",
                 "control_revision": "ALTER TABLE capture_batches ADD COLUMN control_revision TEXT",
+                "audio_ref": "ALTER TABLE capture_batches ADD COLUMN audio_ref TEXT",
                 "image_batch": "ALTER TABLE capture_batches ADD COLUMN image_batch INTEGER NOT NULL DEFAULT 0",
             }
             for name, statement in migrations.items():
@@ -138,26 +141,19 @@ class SQLiteJobStore:
                 await asyncio.to_thread(self._connection.close)
                 self._connection = None
 
-    @staticmethod
-    def _capture(capture: Sequence[Any]) -> tuple[str, str, str, list[bytes], str]:
-        if len(capture) != 5:
-            raise ValueError("capture must contain text, url, reply_to, images, digest")
-        text, url, reply_to, images, digest = capture
-        return str(text or ""), str(url or ""), str(reply_to or ""), list(images or []), str(digest)
-
     def _submit_sync(self, capture: Sequence[Any]) -> tuple[dict[str, Any], bool]:
         conn = self._open()
-        text, url, reply_to, images, digest = self._capture(capture)
         conn.execute("BEGIN IMMEDIATE")
         try:
-            result = self._submit_transaction(conn, text, url, reply_to, images, digest)
+            result = self._submit_transaction(conn, PreparedCapture(*capture))
             conn.execute("COMMIT")
             return result
         except Exception:
             conn.execute("ROLLBACK")
             raise
 
-    def _submit_transaction(self, conn, text, url, reply_to, images, digest):
+    def _submit_transaction(self, conn, capture):
+        text, url, reply_to, images, digest, audio = capture
         row = conn.execute("""SELECT id,state FROM capture_batches WHERE digest=?
             UNION ALL SELECT b.id,b.state FROM capture_receipts r
             JOIN capture_batches b ON b.id=r.batch_id WHERE r.digest=? LIMIT 1""", (digest, digest)).fetchone()
@@ -165,9 +161,10 @@ class SQLiteJobStore:
             return dict(row), True
 
         refs = [self.spool.put(image).digest for image in images]
+        audio_ref = self.spool.put(audio).digest if audio is not None else None
         now = time.time()
         image_batch = bool(reply_to and not url and refs)
-        if reply_to and not url:
+        if reply_to and not url and audio is None:
             pending = conn.execute("""SELECT id,original_text,image_refs,created_at FROM capture_batches
                 WHERE reply_to=? AND image_batch=1 AND state='queued' AND attempts=0
                 AND control_command IS NULL AND available_at>?
@@ -189,10 +186,10 @@ class SQLiteJobStore:
         conn.execute(
             """INSERT INTO capture_batches
                (id,digest,original_text,video_url,reply_to,image_refs,state,attempts,
-                available_at,notify_attempts,image_batch,created_at)
-               VALUES (?,?,?,?,?,?, 'queued', 0, ?, 0, ?, ?)""",
+                available_at,notify_attempts,image_batch,created_at,audio_ref)
+               VALUES (?,?,?,?,?,?, 'queued', 0, ?, 0, ?, ?, ?)""",
             (job_id, digest, text, url, reply_to, json.dumps(refs),
-             available_at(now, now) if image_batch else now, image_batch, now),
+             available_at(now, now) if image_batch else now, image_batch, now, audio_ref),
         )
         return {"id": job_id, "state": "queued"}, False
 

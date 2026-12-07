@@ -96,7 +96,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             })
             self.assertEqual(result.status_code, 202, result.text)
             self.assertEqual(result.json(), {"id": str(job_id), "state": "queued", "duplicate": False})
-            _, url, reply_to, images, digest = submit.call_args[0][1]
+            _, url, reply_to, images, digest, _ = submit.call_args[0][1]
             self.assertEqual((url, reply_to, images), ("https://www.bilibili.com/video/BV1xx411c7mD", "", [png()]))
             self.assertEqual(len(digest), 64)
             wake.assert_awaited_once()

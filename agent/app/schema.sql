@@ -4,8 +4,9 @@ CREATE TABLE IF NOT EXISTS capture_jobs (
     original_text text NOT NULL,
     video_url text NOT NULL,
     reply_to text NOT NULL,
-    -- Image bytes live in the filesystem spool; this column stores SHA-256 refs.
+    -- Media bytes live in the filesystem spool.
     image_refs jsonb NOT NULL DEFAULT '[]'::jsonb,
+    audio_ref text,
     state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'succeeded', 'failed')),
     attempts integer NOT NULL DEFAULT 0,
     available_at timestamptz NOT NULL DEFAULT now(),

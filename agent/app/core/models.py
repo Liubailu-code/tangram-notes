@@ -1,7 +1,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
+
+
+class PreparedCapture(NamedTuple):
+    text: str
+    url: str
+    reply_to: str
+    images: list[bytes]
+    digest: str
+    audio: bytes | None = None
 
 
 @dataclass(frozen=True)

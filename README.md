@@ -278,7 +278,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 | AI 模型（可选） | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | 否 | OpenAI 兼容 HTTPS 文本摘要接口（全部留空即关闭） |
 | AI 模型（可选） | `VLM_BASE_URL`, `VLM_API_KEY`, `VLM_MODEL` | 否 | OpenAI 兼容 HTTPS 视觉识别接口（全部留空即关闭） |
 | 网页剪藏 | `WEB_CLIPPER_ENABLED` | 否 | 默认关闭。仅在信任提交者且网络已禁止访问内部服务时启用 HTTPS 抓取；关闭或失败时保留原链接 |
-| 云端转写（可选） | `ASR_BASE_URL`, `ASR_API_KEY`, `ASR_MODEL` | 否 | OpenAI Audio-compatible HTTPS 转写；留空时继续使用本地 media/字幕路径 |
+| 云端语音转写（可选） | `ASR_BASE_URL`, `ASR_API_KEY`, `ASR_MODEL` | 否 | 显式配置兼容的 HTTPS 服务和模型；不影响 B 站字幕或本地视频转写 |
 
 ---
 
@@ -328,6 +328,17 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 ```
 
 ---
+
+## 语音收录
+
+在 Lite 或 Full 中配置全部三个 `ASR_*` 变量，重启 Worker 后可收录语音。
+HTTP 入口仍为 `POST /api/v1/ingest`，JSON 的 `audio` 字段是 WAV、Ogg 或 MP3 的原始 Base64，
+解码后不超过 5 MiB。每次一条，可带文字，不与图片或视频一起提交。AstrBot 私聊只接受
+已落地到其临时目录中的语音，插件不会自行下载远程音频。
+
+启用后原始语音会送至配置的转写服务；若启用了文本模型，转写结果会进入同一整理流程。
+笔记保存转写文本，原音频仅进入本地素材暂存区，按暂存 TTL 清理。
+未配置或转写失败不会写空笔记，可在控制台查看失败原因。
 
 ## 本地开发与测试
 

@@ -11,6 +11,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from .core.aggregator import append_text, available_at, fits_batch
+from .core.models import PreparedCapture
 from .core.revisions import note_key, output_revision
 from .stores.base import AssetSpool
 
@@ -61,12 +62,13 @@ async def initialize(pool):
         await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_error text")
         await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS active_revision text NOT NULL DEFAULT ''")
         await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_revision text")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS audio_ref text")
 
 
 async def submit(pool, capture):
-    text, url, reply_to, images, digest = capture
+    text, url, reply_to, images, digest, audio = PreparedCapture(*capture)
     async with pool.acquire() as connection, connection.transaction():
-        if reply_to and not url:
+        if reply_to and not url and audio is None:
             # Serialize submissions in one conversation, including its first batch.
             await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", reply_to)
         duplicate = await connection.fetchrow("""SELECT id,state FROM capture_jobs WHERE digest=$1
@@ -77,9 +79,14 @@ async def submit(pool, capture):
 
         assets = await asyncio.to_thread(lambda: [ASSET_SPOOL.put(image) for image in images])
         refs = [asset.digest for asset in assets]
+        audio_ref = None
+        if audio is not None:
+            asset = await asyncio.to_thread(ASSET_SPOOL.put, audio)
+            audio_ref = asset.digest
+            assets.append(asset)
         now = await connection.fetchval("SELECT clock_timestamp()")
         image_batch = bool(reply_to and not url and refs)
-        if reply_to and not url:
+        if reply_to and not url and audio is None:
             pending = await connection.fetchrow("""SELECT id,original_text,image_refs,created_at FROM capture_jobs
                 WHERE reply_to=$1 AND image_batch AND state='queued' AND attempts=0
                 AND control_command IS NULL AND available_at>$2
@@ -101,11 +108,11 @@ async def submit(pool, capture):
 
         row = await connection.fetchrow(
             """INSERT INTO capture_jobs
-               (id,digest,original_text,video_url,reply_to,image_refs,available_at,image_batch,created_at)
-               VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
+               (id,digest,original_text,video_url,reply_to,image_refs,available_at,image_batch,created_at,audio_ref)
+               VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)
                ON CONFLICT (digest) DO NOTHING RETURNING id, state""",
             uuid4(), digest, text, url, reply_to, json.dumps(refs),
-            _batch_due(now, now) if image_batch else now, image_batch, now,
+            _batch_due(now, now) if image_batch else now, image_batch, now, audio_ref,
         )
         if row:
             await _register_assets(connection, assets)
@@ -184,6 +191,8 @@ async def claim(pool):
         hydrated = dict(row)
         if hydrated["control_command"] == "move":
             return hydrated
+        if hydrated["audio_ref"]:
+            hydrated["audio"] = await asyncio.to_thread(ASSET_SPOOL.get, hydrated["audio_ref"])
         try:
             refs = json.loads(hydrated.get("image_refs") or "[]")
         except (TypeError, json.JSONDecodeError):

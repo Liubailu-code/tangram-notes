@@ -114,6 +114,8 @@ class _LiteRuntime:
                 continue
             resolved = dict(job)
             resolved["images"] = [self.store.spool.get(digest) for digest in job.get("images", [])]
+            if job["audio_ref"]:
+                resolved["audio"] = await asyncio.to_thread(self.store.spool.get, job["audio_ref"])
             resolved["pool"] = None
             if resolved.get("control_command") in {"split", "merge"}:
                 await apply_regroup(resolved, self.client, notes, llm, vlm, self.store, self.store.finish_regroup)

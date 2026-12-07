@@ -7,37 +7,43 @@ import re
 import secrets
 from collections import deque
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 from uuid import UUID
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
-from astrbot.api.message_components import Image
+from astrbot.api.message_components import Image, Record
 from astrbot.api.star import Context, Star
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
 MAX_BYTES = 5 * 1024 * 1024
 
 
-def local_image(component, remaining):
+def local_attachment(component, remaining):
     scratch = Path(get_astrbot_temp_path()).resolve()
     for value in (component.path, component.file, component.url):
         if not value:
             continue
-        parts = urlsplit(value)
-        if parts.scheme == "file" and not parts.netloc:
-            value = unquote(parts.path)
-        elif parts.scheme or parts.netloc:
+        path = Path(value)
+        if not path.is_absolute():
+            parts = urlsplit(value)
+            if parts.scheme != "file" or parts.netloc or parts.query or parts.fragment:
+                continue
+            path = Path(url2pathname(parts.path))
+            if not path.is_absolute():
+                continue
+        if not path.is_relative_to(scratch):
             continue
-        path = Path(value).resolve()
+        path = path.resolve()
         if path.is_relative_to(scratch) and path.is_file():
             with path.open("rb") as file:
                 data = file.read(remaining + 1)
             if not data or len(data) > remaining:
-                raise ValueError("image size limit")
+                raise ValueError("attachment size limit")
             return data
-    raise ValueError("image not materialized by AstrBot")
+    raise ValueError("attachment not materialized by AstrBot")
 
 
 class NoteCapture(Star):
@@ -211,11 +217,13 @@ class NoteCapture(Star):
             except (ClientError, TimeoutError, ValueError):
                 yield event.plain_result("修正指令暂未提交成功，请稍后重试。")
             return
-        components = [part for part in event.get_messages() if isinstance(part, Image)]
+        parts = event.get_messages()
+        components = [part for part in parts if isinstance(part, Image)]
+        recordings = [part for part in parts if isinstance(part, Record)]
         command = re.match(r"^/?收录(?:\s+|[：:]\s*|$)", text)
         if command:
             text = text[command.end():]
-        elif not self.direct_capture and not components and not re.search(
+        elif not self.direct_capture and not components and not recordings and not re.search(
                 r"https://(?:(?:www\.)?bilibili\.com/video/|b23\.tv/)", text):
             return
         event.should_call_llm(False)
@@ -223,22 +231,32 @@ class NoteCapture(Star):
         if len(components) > 3 or len(text) > 20000:
             yield event.plain_result("收录超限：最多 3 张图片或 20,000 字。")
             return
+        if len(recordings) > 1 or (recordings and components):
+            yield event.plain_result("请单独发送一条语音，不要同时发送图片。")
+            return
         images = []
+        audio = ""
         remaining = MAX_BYTES
         try:
             for component in components:
-                data = await asyncio.to_thread(local_image, component, remaining)
+                data = await asyncio.to_thread(local_attachment, component, remaining)
                 remaining -= len(data)
                 images.append(base64.b64encode(data).decode("ascii"))
+            if recordings:
+                data = await asyncio.to_thread(local_attachment, recordings[0], MAX_BYTES)
+                audio = base64.b64encode(data).decode("ascii")
         except (ValueError, OSError):
-            yield event.plain_result("截图未能读取或总大小超过 5 MiB。")
+            yield event.plain_result("附件未能读取或大小超过 5 MiB。")
             return
         try:
             async with self.session.post(
                 "http://agent-api:8000/api/v1/ingest", allow_redirects=False,
                 headers={"X-Internal-Token": self.gateway},
-                json={"text": text, "images": images, "reply_to": origin},
+                json={"text": text, "images": images, "reply_to": origin, **({"audio": audio} if audio else {})},
             ) as response:
+                if response.status == 422 and audio:
+                    yield event.plain_result("语音需为 WAV、Ogg 或 MP3，且不能与视频链接一起收录。")
+                    return
                 response.raise_for_status()
                 result = await response.json()
         except (ClientError, TimeoutError, ValueError):

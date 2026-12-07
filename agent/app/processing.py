@@ -15,6 +15,7 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 
 from .core.organizer import organize
+from .extractors.cloud_asr import TranscriptionError, transcribe
 from .extractors.web_clipper import clip as clip_web
 from .sinks.base import Taxonomy
 
@@ -217,6 +218,15 @@ async def process(job, client, notes, llm, vlm, media_enabled, *, checkpoint=Non
                     source = f"{source}\n{clipped}"
     if source:
         sections.extend(("## 原始内容", literal(source)))
+    if job.get("audio_ref"):
+        if job.get("audio") is None:
+            raise ProcessingError("missing_audio_asset", retry=False)
+        try:
+            transcript = await transcribe(client, job["audio"])
+        except TranscriptionError as error:
+            raise ProcessingError(str(error), retry=error.retry) from None
+        sections.extend(("## 语音转写", literal(transcript)))
+        source = f"{source}\n{transcript}" if source else transcript
     if url:
         sections.append(f"## 视频来源\n\n<{url}>")
         if media_enabled:
