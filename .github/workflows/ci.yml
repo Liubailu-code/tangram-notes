@@ -64,6 +64,19 @@ jobs:
       - name: Stop isolated Compose stack
         if: always()
         run: docker compose down
+  media-runtime:
+    name: Note Agent / Offline audio decoder
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build --target media --tag note-agent-media:ci agent
+      - name: Check WAV limits and offline cache without network or model weights
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,size=32m,mode=1777 -e HF_HOME=/models -e HF_HUB_OFFLINE=1 \
+            -e TEST_MEDIA_RUNTIME=1 -v "$PWD/agent/tests:/tests:ro" note-agent-media:ci \
+            python -m unittest discover -s /tests -p test_media_runtime.py -v
   repository:
     name: Repository / Source and documentation audit
     runs-on: ubuntu-latest

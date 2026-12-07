@@ -216,10 +216,7 @@ async def transcribe(request: Video):
         raise HTTPException(502, "video processing unavailable") from None
 
 
-@voice_app.post("/transcribe-audio")
-async def transcribe_audio(request: Request):
-    if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/octet-stream":
-        raise HTTPException(415, "use application/octet-stream")
+def voice_config():
     try:
         limit = int(os.getenv("VOICE_MAX_DURATION_SEC", "180"))
     except ValueError:
@@ -227,6 +224,28 @@ async def transcribe_audio(request: Request):
     model = os.getenv("WHISPER_MODEL_SIZE", "small")
     if not 1 <= limit <= 600 or model not in WHISPER_MODELS:
         raise HTTPException(503, "invalid voice configuration")
+    return model, limit
+
+
+@voice_app.get("/readyz")
+async def voice_ready():
+    voice_config()
+    try:
+        with TemporaryDirectory(prefix="note-voice-check-") as tmp:
+            await command(["app.transcribe", "--check-cache"], Path(tmp), "check.txt", 15, 65536)
+    except MediaToolError as error:
+        detail = "offline model is not available" if error.code == 78 else "model cache check failed"
+        raise HTTPException(503, detail) from None
+    except (OSError, TimeoutError):
+        raise HTTPException(503, "model cache check failed") from None
+    return {"status": "ready"}
+
+
+@voice_app.post("/transcribe-audio")
+async def transcribe_audio(request: Request):
+    if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/octet-stream":
+        raise HTTPException(415, "use application/octet-stream")
+    model, limit = voice_config()
     if LOCK.locked():
         raise HTTPException(503, "media service busy")
     try:

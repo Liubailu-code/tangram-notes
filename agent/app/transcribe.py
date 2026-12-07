@@ -11,6 +11,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError
 from .extractors.audio import WHISPER_MODELS
 
 MODEL_CACHE = "/models"
+REQUIRED_MODEL_FILES = ("config.json", "model.bin", "tokenizer.json")
 
 
 def audio_samples(path, limit, *, container_format="mov", strict=False):
@@ -46,20 +47,32 @@ def audio_samples(path, limit, *, container_format="mov", strict=False):
     return output[:end].astype(np.float32) / 32768
 
 
+def model_snapshot(size, *, offline):
+    snapshot = Path(download_model(size, cache_dir=MODEL_CACHE, local_files_only=offline))
+    for name in REQUIRED_MODEL_FILES:
+        file = snapshot / name
+        if not file.is_file() or file.stat().st_size == 0:
+            raise FileNotFoundError(f"model cache is missing {name}")
+    return str(snapshot)
+
+
 def cached_model(size):
-    snapshot = download_model(size, cache_dir=MODEL_CACHE, local_files_only=True)
-    if not Path(snapshot, "tokenizer.json").is_file():
-        raise FileNotFoundError("offline tokenizer is not available")
-    return WhisperModel(snapshot, device="cpu", compute_type="int8", cpu_threads=2, local_files_only=True)
+    return WhisperModel(model_snapshot(size, offline=True), device="cpu", compute_type="int8",
+                        cpu_threads=2, local_files_only=True)
 
 
 def main(args):
-    if args == ["--prefetch"]:
+    if args in (["--prefetch"], ["--check-cache"]):
         size = os.getenv("WHISPER_MODEL_SIZE", "small")
         if size not in WHISPER_MODELS:
             return 78
-        snapshot = download_model(size, cache_dir=MODEL_CACHE)
-        return 0 if Path(snapshot, "tokenizer.json").is_file() else 78
+        try:
+            model_snapshot(size, offline=args == ["--check-cache"])
+        except (ValueError, OSError, LocalEntryNotFoundError) as error:
+            if args == ["--prefetch"]:
+                print(f"Model cache preparation failed: {type(error).__name__}", file=sys.stderr)
+            return 78
+        return 0
     path, size, limit, *flags = args
     if flags:
         if len(flags) != 2 or flags[0] != "--offline-format" or flags[1] not in {"wav", "ogg", "mp3"}:

@@ -55,6 +55,8 @@ class ComposeTests(unittest.TestCase):
                          {"voice-media", "agent-worker"})
         self.assertEqual(voice["volumes"], ["media_models:/models:ro"])
         self.assertEqual(voice["environment"]["HF_HUB_OFFLINE"], "1")
+        self.assertIn("http://127.0.0.1:8010/readyz", voice["healthcheck"]["test"][-1])
+        self.assertNotIn("voice-media", services["agent-worker"]["depends_on"])
         self.assertEqual(networks["local-ingress"] & networks["siyuan"], {"siyuan_ingress_net"})
         self.assertEqual(networks["local-ingress"] & networks["agent-api"], {"api_ingress_net"})
         self.assertFalse(networks["local-ingress"] & networks["postgres"])

@@ -11,6 +11,24 @@ from test_audio import PROVIDER, wav
 
 
 class LocalAudioTests(unittest.IsolatedAsyncioTestCase):
+    async def test_readiness_reports_missing_cache_and_ready_without_audio(self):
+        transport = httpx.ASGITransport(app=voice_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://fixture.test") as client:
+            with patch.dict("os.environ", {}, clear=True), patch("app.media.command", new_callable=AsyncMock) as check:
+                check.side_effect = [MediaToolError(78), None]
+                missing = await client.get("/readyz")
+                self.assertEqual(missing.status_code, 503)
+                self.assertEqual(missing.json()["detail"], "offline model is not available")
+                ready = await client.get("/readyz")
+                self.assertEqual(ready.json(), {"status": "ready"})
+                self.assertEqual(check.await_args.args[0], ["app.transcribe", "--check-cache"])
+                self.assertFalse(check.await_args.args[1].exists())
+                with patch.dict("os.environ", {"VOICE_MAX_DURATION_SEC": "bad"}):
+                    invalid = await client.get("/readyz")
+                self.assertEqual(invalid.status_code, 503)
+                self.assertEqual(invalid.json()["detail"], "invalid voice configuration")
+                self.assertEqual(check.await_count, 2)
+
     async def test_local_route_uses_offline_child_and_cleans_up(self):
         source = wav()
         staged = []

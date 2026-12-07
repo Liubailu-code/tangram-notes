@@ -165,6 +165,12 @@ services:
       VOICE_MAX_DURATION_SEC: ${VOICE_MAX_DURATION_SEC:-180}
       HF_HOME: /models
       HF_HUB_OFFLINE: "1"
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8010/readyz', timeout=18).close()"]
+      interval: 60s
+      timeout: 20s
+      retries: 2
+      start_period: 20s
     volumes:
       - media_models:/models:ro
     networks: [voice_rpc_net]

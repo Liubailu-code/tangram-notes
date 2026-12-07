@@ -351,6 +351,10 @@ docker compose --profile media run --rm --no-deps media python -m app.transcribe
 docker compose --profile local-asr up -d --build agent-worker voice-media
 ```
 
+可用 `docker compose --profile local-asr ps voice-media` 查看就绪状态。若显示
+`unhealthy`，用 `docker compose exec voice-media python -m app.transcribe --check-cache`
+检查本地缓存；退出码 `78` 表示模型配置无效或缓存缺失。就绪检查不运行模型推理。
+
 预下载需要联网，但不读取任何笔记音频。运行时语音服务只加入内部网络，模型缓存只读，
 本地服务或模型不可用时不会回退到云端。语音原件不出本地服务，
 但若配置了云端 `LLM_*`，转写文本仍可能发送给文本模型。此 profile 无需启用视频转写。
