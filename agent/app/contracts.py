@@ -44,15 +44,17 @@ class Correction(BaseModel):
     reply_to: Annotated[str, Field(max_length=512)] = ""
 
 
-def prepare_move(correction: Correction, gateway: bool) -> str:
-    if correction.command in {"split", "merge"}:
-        raise HTTPException(501, "manual split and merge are not available")
-    if correction.command != "move":
+def prepare_correction(correction: Correction, gateway: bool) -> str | None:
+    if correction.command not in {"move", "split", "merge"}:
         raise HTTPException(422, "unsupported command")
     if gateway != bool(correction.reply_to) or (
         gateway and not re.fullmatch(r"[^:\s]+:FriendMessage:[^\s\x00-\x1f]+", correction.reply_to)
     ):
         raise HTTPException(422, "invalid reply target")
+    if correction.command != "move":
+        if correction.path is not None or correction.note_index is not None:
+            raise HTTPException(422, "split and merge apply to the whole batch")
+        return None
     path = (correction.path or "").strip().removeprefix("/").removesuffix("/")
     if not path or any(
         not part or part != part.strip() or part.startswith(".") or part.endswith(".")

@@ -277,6 +277,41 @@ class SQLiteBatchTests(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(os.getenv("TEST_POSTGRES") == "1", "requires isolated test PostgreSQL")
 class PostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def test_regroup_keeps_old_revision_until_completion(self):
+        session = f"qq:FriendMessage:{uuid4()}"
+        async with await store.connect() as pool:
+            await store.initialize(pool)
+            image = base64.b64encode(png()).decode()
+            capture = prepare(Capture(images=[image, image], reply_to=session), gateway=True)
+            row, _ = await store.submit(pool, capture)
+            job_id = row["id"]
+            try:
+                await pool.execute("UPDATE capture_jobs SET available_at=now() WHERE id=$1", job_id)
+                job = await store.claim(pool)
+                self.assertEqual(job["id"], job_id)
+                self.assertTrue(await store.save_plan(pool, job, [(job_id, [0, 1])]))
+                fields = {"title": "Fixture", "path": "Inbox", "tags": (), "warning": None}
+                await store.save_note(pool, job, job_id, **fields, document="original")
+                await store.finish(pool, job, document="original", path="Inbox")
+
+                self.assertIsNotNone(await store.regroup(pool, job_id, "split", session))
+                correction = await store.claim(pool)
+                revision = correction["control_revision"]
+                targets = [(uuid4(), [0]), (uuid4(), [1])]
+                self.assertTrue(await store.save_plan(pool, correction, targets))
+                self.assertEqual(await pool.fetchval("SELECT active_revision FROM capture_jobs WHERE id=$1", job_id), "")
+                for index, (note, _) in enumerate(targets):
+                    self.assertTrue(await store.save_note(pool, correction, note, **fields, document=f"copy-{index}"))
+                correction.update(group_count=2, group_reason="manual_split")
+                await store.finish_regroup(pool, correction, document="copy-0")
+                self.assertEqual(await pool.fetchval("SELECT active_revision FROM capture_jobs WHERE id=$1", job_id),
+                                 revision)
+                self.assertEqual([r["document_id"] for r in await store.list_notes(pool, job_id, revision)],
+                                 ["copy-0", "copy-1"])
+                self.assertEqual((await store.list_notes(pool, job_id))[0]["document_id"], "original")
+            finally:
+                await pool.execute("DELETE FROM capture_jobs WHERE id=$1", job_id)
+
     async def test_move_targets_one_note_and_preserves_archive_on_error(self):
         session = f"qq:FriendMessage:{uuid4()}"
         async with await store.connect() as pool:

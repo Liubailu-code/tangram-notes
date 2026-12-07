@@ -7,7 +7,7 @@ import httpx
 from redis.exceptions import RedisError
 
 from . import store
-from .core.orchestrator import apply_move, process_capture
+from .core.orchestrator import apply_move, apply_regroup, process_capture
 from .main import secret
 from .notifications import deliver_notice
 from .processing import ID_PATTERN, Model, ProcessingError, SiYuan
@@ -38,6 +38,7 @@ async def main():
         llm, vlm = Model(client, "LLM"), Model(client, "VLM")
         batches = PostgresJobStore(pool)
         finish_move = partial(store.finish_move, pool)
+        finish_regroup = partial(store.finish_regroup, pool)
         while True:
             await notify(pool, client, callback)
             store.ASSET_SPOOL.cleanup()
@@ -51,14 +52,13 @@ async def main():
             if job.get("control_command") == "move":
                 await apply_move(job, notes, batches.list_notes, finish_move)
                 continue
+            if job.get("control_command") in {"split", "merge"}:
+                await apply_regroup(job, client, notes, llm, vlm, batches, finish_regroup)
+                continue
             payload = {**dict(job), "pool": pool}
             try:
                 async with asyncio.timeout(1740):
-                    if payload.get("control_command") in {"split", "merge"}:
-                        doc = payload.get("document_id")
-                        warning = ",".join(filter(None, [payload.get("warning"), "correction_reprocess_required"]))
-                    else:
-                        doc, warning = await process_capture(payload, client, notes, llm, vlm, enabled, batches)
+                    doc, warning = await process_capture(payload, client, notes, llm, vlm, enabled, batches)
             except ProcessingError as err:
                 LOG.warning("Job %s attempt %s: %s", job["id"], job["attempts"], err)
                 await store.finish(pool, job, error=str(err), retry=err.retry)

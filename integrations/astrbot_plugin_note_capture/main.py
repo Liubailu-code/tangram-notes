@@ -151,22 +151,21 @@ class NoteCapture(Star):
             return
         if sender_key not in self.allowlist:
             return
-        control = re.match(r"^/?(status|split|merge|move|移到)(?:\s|$)", text, re.I)
+        control = re.match(r"^/?(status|split|merge|move|移到|拆分|合并)(?:\s|$)", text, re.I)
         if control:
             event.should_call_llm(False)
             event.stop_event()
             command_name = control[1].lower()
-            if command_name == "移到":
-                command_name = "move"
-            if command_name in {"split", "merge"}:
-                yield event.plain_result("暂不支持手动拆分或合并，请在笔记库直接编辑。")
-                return
+            command_name = {"移到": "move", "拆分": "split", "合并": "merge"}.get(command_name, command_name)
             job_id = self.last_jobs.get(origin)
             if not job_id:
                 yield event.plain_result("当前会话还没有可操作的收录任务。")
                 return
             path = text[control.end():].strip() or None
             note_index = None
+            if command_name in {"split", "merge"} and path is not None:
+                yield event.plain_result("请直接发送 /split 或 /merge，指令适用于整个批次。")
+                return
             if command_name == "move" and path:
                 if match := re.fullmatch(r"([1-9])\s+(/.+)", path):
                     note_index, path = int(match[1]), match[2]
@@ -190,7 +189,7 @@ class NoteCapture(Star):
                             message += (f"\n标题：{status.get('document_title') or '未归档'}"
                                         f"\n路径：/{status.get('document_path') or 'Inbox'}")
                         if issue := status.get("control_error"):
-                            message += f"\n最近移动未完成：{issue}"
+                            message += f"\n最近纠错未完成：{issue}"
                         yield event.plain_result(message)
                     else:
                         async with self.session.post(
@@ -199,10 +198,16 @@ class NoteCapture(Star):
                                 json={"command": command_name, "path": path,
                                       "note_index": note_index, "reply_to": origin}) as response:
                             if response.status == 409:
-                                yield event.plain_result("请用 /status 查看已归档的笔记序号，再提交移动。")
+                                if command_name == "move":
+                                    yield event.plain_result("请用 /status 查看已归档的笔记序号，再提交移动。")
+                                else:
+                                    yield event.plain_result("只能重整 48 小时内已完成且需要改分组的多图批次。")
                                 return
                             response.raise_for_status()
-                        yield event.plain_result("已提交移动请求。")
+                        if command_name == "move":
+                            yield event.plain_result("已提交移动请求。")
+                        else:
+                            yield event.plain_result("已提交新版归档请求，旧笔记会保留。请用 /status 查看结果。")
             except (ClientError, TimeoutError, ValueError):
                 yield event.plain_result("修正指令暂未提交成功，请稍后重试。")
             return

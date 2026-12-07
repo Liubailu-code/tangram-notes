@@ -12,6 +12,7 @@ from typing import Any, Sequence
 from uuid import uuid4
 
 from ..core.aggregator import append_text, available_at, fits_batch
+from ..core.revisions import note_key, output_revision
 from .base import AssetSpool, InMemoryWakeupBus
 
 
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS capture_batches (
     control_requested_at REAL,
     control_note INTEGER,
     control_error TEXT,
+    active_revision TEXT NOT NULL DEFAULT '',
+    control_revision TEXT,
     warning TEXT,
     error TEXT,
     notify_attempts INTEGER NOT NULL DEFAULT 0,
@@ -65,6 +68,7 @@ CREATE TABLE IF NOT EXISTS capture_notes (
     path TEXT,
     tags TEXT NOT NULL DEFAULT '[]',
     warning TEXT,
+    revision TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL DEFAULT 'pending',
     UNIQUE(batch_id, note_key)
 );
@@ -104,6 +108,8 @@ class SQLiteJobStore:
                 "control_requested_at": "ALTER TABLE capture_batches ADD COLUMN control_requested_at REAL",
                 "control_note": "ALTER TABLE capture_batches ADD COLUMN control_note INTEGER",
                 "control_error": "ALTER TABLE capture_batches ADD COLUMN control_error TEXT",
+                "active_revision": "ALTER TABLE capture_batches ADD COLUMN active_revision TEXT NOT NULL DEFAULT ''",
+                "control_revision": "ALTER TABLE capture_batches ADD COLUMN control_revision TEXT",
                 "image_batch": "ALTER TABLE capture_batches ADD COLUMN image_batch INTEGER NOT NULL DEFAULT 0",
             }
             for name, statement in migrations.items():
@@ -111,7 +117,8 @@ class SQLiteJobStore:
                     self._connection.execute(statement)
             note_columns = {row[1] for row in self._connection.execute("PRAGMA table_info(capture_notes)")}
             for name, definition in (("image_indexes", "TEXT NOT NULL DEFAULT '[]'"), ("path", "TEXT"),
-                                     ("tags", "TEXT NOT NULL DEFAULT '[]'"), ("warning", "TEXT")):
+                                     ("tags", "TEXT NOT NULL DEFAULT '[]'"), ("warning", "TEXT"),
+                                     ("revision", "TEXT NOT NULL DEFAULT ''")):
                 if name not in note_columns:
                     self._connection.execute(f"ALTER TABLE capture_notes ADD COLUMN {name} {definition}")
             self._connection.execute("UPDATE capture_batches SET state='queued' WHERE state IS NULL")
@@ -213,11 +220,11 @@ class SQLiteJobStore:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute("""UPDATE capture_batches SET
-                          state=CASE WHEN control_command='move' THEN 'succeeded' ELSE 'failed' END,
-                          error=CASE WHEN control_command='move' THEN error ELSE 'lease_expired' END,
-                          control_error=CASE WHEN control_command='move' THEN 'lease_expired' ELSE control_error END,
+                          state=CASE WHEN control_command IS NOT NULL THEN 'succeeded' ELSE 'failed' END,
+                          error=CASE WHEN control_command IS NOT NULL THEN error ELSE 'lease_expired' END,
+                          control_error=CASE WHEN control_command IS NOT NULL THEN 'lease_expired' ELSE control_error END,
                           control_command=NULL, lease_id=NULL, lease_until=NULL,
-                          notify_after=CASE WHEN control_command IS NOT 'move' AND reply_to<>'' THEN ?
+                          notify_after=CASE WHEN control_command IS NULL AND reply_to<>'' THEN ?
                                             ELSE notify_after END
                           WHERE state='running' AND lease_until<=? AND attempts>=3""", (now, now))
             row = conn.execute("""SELECT * FROM capture_batches WHERE
@@ -241,13 +248,13 @@ class SQLiteJobStore:
         async with self._lock:
             return await asyncio.to_thread(self._claim_sync)
 
-    def _list_notes_sync(self, batch_id):
+    def _list_notes_sync(self, batch_id, revision):
         return [dict(row) for row in self._open().execute(
-            "SELECT * FROM capture_notes WHERE batch_id=? ORDER BY note_key", (str(batch_id),))]
+            "SELECT * FROM capture_notes WHERE batch_id=? AND revision=? ORDER BY note_key", (str(batch_id), revision))]
 
-    async def list_notes(self, batch_id):
+    async def list_notes(self, batch_id, revision=""):
         async with self._lock:
-            return await asyncio.to_thread(self._list_notes_sync, batch_id)
+            return await asyncio.to_thread(self._list_notes_sync, batch_id, revision)
 
     def _save_plan_sync(self, job, groups):
         conn = self._open()
@@ -257,9 +264,10 @@ class SQLiteJobStore:
             active = conn.execute("SELECT 1 FROM capture_batches WHERE id=? AND lease_id=? AND lease_until>?",
                                   (job["id"], job["lease_id"], time.time())).fetchone()
             if active:
-                conn.executemany("""INSERT INTO capture_notes (batch_id,id,note_key,image_indexes)
-                    VALUES (?,?,?,?) ON CONFLICT(batch_id,note_key) DO NOTHING""",
-                                 [(job["id"], str(note_id), str(i), json.dumps(indexes))
+                revision = output_revision(job)
+                conn.executemany("""INSERT INTO capture_notes (batch_id,id,note_key,image_indexes,revision)
+                    VALUES (?,?,?,?,?) ON CONFLICT(batch_id,note_key) DO NOTHING""",
+                                 [(job["id"], str(note_id), note_key(revision, i), json.dumps(indexes), revision)
                                   for i, (note_id, indexes) in enumerate(groups)])
             conn.execute("COMMIT")
             return bool(active)
@@ -361,7 +369,7 @@ class SQLiteJobStore:
     def _move_sync(self, job_id, path, note_index, reply_to):
         now = time.time()
         return self._open().execute("""UPDATE capture_batches
-            SET control_command='move', control_path=?, control_note=?2, control_error=NULL,
+            SET control_command='move', control_path=?, control_note=?2, control_error=NULL, control_revision=NULL,
                 control_requested_at=?3, state='queued', attempts=0, available_at=?3
             WHERE id=?4 AND reply_to=?5 AND state='succeeded' AND document_id IS NOT NULL
               AND (group_count=1 AND COALESCE(?2,1)=1 OR group_count>1 AND ?2 BETWEEN 1 AND group_count)
@@ -370,6 +378,24 @@ class SQLiteJobStore:
     async def move(self, job_id, path, note_index, reply_to):
         async with self._lock:
             row = await asyncio.to_thread(self._move_sync, job_id, path, note_index, reply_to)
+        if row:
+            await self.wakeup.wake()
+        return dict(row) if row else None
+
+    def _regroup_sync(self, job_id, command, reply_to):
+        now = time.time()
+        return self._open().execute("""UPDATE capture_batches
+            SET control_command=?1, control_revision=?2, control_error=NULL,
+                control_note=NULL, control_path=NULL, control_requested_at=?3,
+                state='queued', attempts=0, available_at=?3
+            WHERE id=?4 AND reply_to=?5 AND state='succeeded' AND document_id IS NOT NULL
+              AND created_at>?6 AND video_url='' AND json_array_length(image_refs)>=2
+              AND (?1='split' AND group_count<json_array_length(image_refs) OR ?1='merge' AND group_count>1)
+            RETURNING id,state""", (command, uuid4().hex, now, str(job_id), reply_to, now - 48 * 3600)).fetchone()
+
+    async def regroup(self, job_id, command, reply_to):
+        async with self._lock:
+            row = await asyncio.to_thread(self._regroup_sync, job_id, command, reply_to)
         if row:
             await self.wakeup.wake()
         return dict(row) if row else None
@@ -387,7 +413,8 @@ class SQLiteJobStore:
                 if error is None:
                     conn.execute("""UPDATE capture_notes SET document_id=?,path=?
                         WHERE batch_id=? AND note_key=? AND state='succeeded'""",
-                                 (document, job["control_path"], job["id"], str(index - 1)))
+                                 (document, job["control_path"], job["id"],
+                                  note_key(job["active_revision"], index - 1)))
                 primary = error is None and index == 1
                 conn.execute("""UPDATE capture_batches SET state=?,control_command=?,control_error=?,
                     document_id=CASE WHEN ?4 THEN ?5 ELSE document_id END,
@@ -403,6 +430,29 @@ class SQLiteJobStore:
     async def finish_move(self, job, *, document=None, error=None, retry=True):
         async with self._lock:
             await asyncio.to_thread(self._finish_move_sync, job, document, error, retry)
+
+    def _finish_regroup_sync(self, job, document, warning, error, retry):
+        now = time.time()
+        pending = error is not None and retry and job["attempts"] < 3
+        self._open().execute("""UPDATE capture_batches SET
+            state=?1,control_command=CASE WHEN ?2 THEN control_command END,control_error=?3,
+            active_revision=CASE WHEN ?4 THEN control_revision ELSE active_revision END,
+            document_id=CASE WHEN ?4 THEN ?5 ELSE document_id END,
+            document_title=CASE WHEN ?4 THEN ?6 ELSE document_title END,
+            document_path=CASE WHEN ?4 THEN ?7 ELSE document_path END,
+            document_tags=CASE WHEN ?4 THEN ?8 ELSE document_tags END,
+            group_count=CASE WHEN ?4 THEN ?9 ELSE group_count END,
+            group_reason=CASE WHEN ?4 THEN ?10 ELSE group_reason END,
+            warning=CASE WHEN ?4 THEN ?11 ELSE warning END, lease_id=NULL, lease_until=NULL, available_at=?12
+            WHERE id=?13 AND lease_id=?14 AND lease_until>?15""",
+            ("queued" if pending else "succeeded", pending, error, error is None, document,
+             job.get("note_title"), job.get("note_path"), json.dumps(list(job.get("note_tags", ()))),
+             job["group_count"], job["group_reason"], warning, now + job["attempts"] * 30,
+             job["id"], job["lease_id"], now))
+
+    async def finish_regroup(self, job, *, document=None, warning=None, error=None, retry=True):
+        async with self._lock:
+            await asyncio.to_thread(self._finish_regroup_sync, job, document, warning, error, retry)
 
 
 SQLiteStore = SQLiteJobStore

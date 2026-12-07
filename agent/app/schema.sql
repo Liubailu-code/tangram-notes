@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS capture_jobs (
     control_requested_at timestamptz,
     control_note integer,
     control_error text,
+    active_revision text NOT NULL DEFAULT '',
+    control_revision text,
     warning text,
     error text,
     notify_attempts integer NOT NULL DEFAULT 0,
@@ -62,6 +64,7 @@ ALTER TABLE capture_notes ADD COLUMN IF NOT EXISTS image_indexes jsonb NOT NULL 
 ALTER TABLE capture_notes ADD COLUMN IF NOT EXISTS path text;
 ALTER TABLE capture_notes ADD COLUMN IF NOT EXISTS tags jsonb NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE capture_notes ADD COLUMN IF NOT EXISTS warning text;
+ALTER TABLE capture_notes ADD COLUMN IF NOT EXISTS revision text NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS capture_assets (
     digest text PRIMARY KEY,

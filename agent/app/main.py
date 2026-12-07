@@ -8,7 +8,7 @@ import asyncpg
 from fastapi import FastAPI, HTTPException, Request
 
 from . import store
-from .contracts import Correction, capture_body, prepare, prepare_move
+from .contracts import Correction, capture_body, prepare, prepare_correction
 from .core.orchestrator import completed_documents
 
 
@@ -106,13 +106,14 @@ async def status(job_id: UUID, request: Request):
     gateway = scope(request) == "gateway"
     row = await app.state.pool.fetchrow(
         """SELECT id, state, attempts, document_id, document_title, document_path,
-                  document_tags, group_count, group_reason, warning, error, control_error FROM capture_jobs
+                  document_tags, group_count, group_reason, warning, error, control_error,
+                  active_revision FROM capture_jobs
            WHERE id=$1 AND (reply_to <> '')=$2""", job_id, gateway,
     )
     if not row:
         raise HTTPException(404, "job not found")
     result = dict(row)
-    groups = await store.list_notes(app.state.pool, job_id)
+    groups = await store.list_notes(app.state.pool, job_id, result.pop("active_revision"))
     if len(groups) > 1:
         result["documents"] = completed_documents(groups)
     return result
@@ -121,11 +122,14 @@ async def status(job_id: UUID, request: Request):
 @app.post("/api/v1/jobs/{job_id}/command", status_code=202)
 async def command(job_id: UUID, request: Request, payload: Correction):
     gateway = scope(request) == "gateway"
-    path = prepare_move(payload, gateway)
+    path = prepare_correction(payload, gateway)
     owner = await app.state.pool.fetchval("SELECT reply_to FROM capture_jobs WHERE id=$1", job_id)
     if owner != payload.reply_to:
         raise HTTPException(404, "job not found")
-    row = await store.move(app.state.pool, job_id, path, payload.note_index, payload.reply_to)
+    if payload.command == "move":
+        row = await store.move(app.state.pool, job_id, path, payload.note_index, payload.reply_to)
+    else:
+        row = await store.regroup(app.state.pool, job_id, payload.command, payload.reply_to)
     if not row:
-        raise HTTPException(409, "select a completed note by its index")
-    return {"id": str(row["id"]), "state": row["state"], "command": "move"}
+        raise HTTPException(409, "batch does not allow this correction")
+    return {"id": str(row["id"]), "state": row["state"], "command": payload.command}

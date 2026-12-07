@@ -20,7 +20,10 @@ class LiteBatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_worker_splits_multimodal_batch_and_lists_both_notes(self):
         await self.check_capture(split=True)
 
-    async def check_capture(self, *, split):
+    async def test_manual_split_and_merge_preserve_old_notes(self):
+        await self.check_capture(split=False, regroup=True)
+
+    async def check_capture(self, *, split, regroup=False):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             settings = {
@@ -71,7 +74,7 @@ class LiteBatchTests(unittest.IsolatedAsyncioTestCase):
                                 headers = {"X-Internal-Token": settings["GATEWAY_API_TOKEN"]}
                                 capture = {"reply_to": "qq:FriendMessage:fixture"}
                                 first = await api.post("/api/v1/ingest", headers=headers, json={
-                                    **capture, "images": [base64.b64encode(png()).decode()] * (2 if split else 1),
+                                    **capture, "images": [base64.b64encode(png()).decode()] * (2 if split or regroup else 1),
                                 })
                                 second = await api.post("/api/v1/ingest", headers=headers, json={
                                     **capture, "text": "Caption for the screenshot.",
@@ -98,8 +101,45 @@ class LiteBatchTests(unittest.IsolatedAsyncioTestCase):
                                 self.assertEqual(len(notes), 2 if split else 1)
                                 for note in notes:
                                     self.assertIn("Caption for the screenshot.", note.read_text(encoding="utf-8"))
+                                if regroup:
+                                    await self.check_regroup(api, root, job_id, headers, capture, notes[0], runtime)
                     finally:
                         await runtime.stop()
+
+    async def check_regroup(self, api, root, job_id, headers, capture, original, runtime):
+        url = f"/api/v1/jobs/{job_id}"
+        original.write_text(original.read_text(encoding="utf-8") + "\nEdited by user.\n", encoding="utf-8")
+
+        async def correct(command):
+            accepted = await api.post(url + "/command", headers=headers, json={**capture, "command": command})
+            self.assertEqual(accepted.status_code, 202, accepted.text)
+            async with asyncio.timeout(3):
+                while True:
+                    status = (await api.get(url, headers=headers)).json()
+                    if status["state"] == "succeeded":
+                        return status
+                    await asyncio.sleep(0.01)
+
+        status = await correct("split")
+        self.assertEqual(status["group_reason"], "manual_split")
+        self.assertEqual([note["note_index"] for note in status["documents"]], [1, 2])
+        first_revision = [root / "vault" / note["document_id"] for note in status["documents"]]
+        self.assertTrue(all(note.is_file() for note in first_revision))
+        status = await correct("merge")
+        self.assertEqual(status["group_reason"], "manual_merge")
+        self.assertEqual(status["group_count"], 1)
+        self.assertTrue(all(note.is_file() for note in first_revision))
+        self.assertIn("Edited by user.", original.read_text(encoding="utf-8"))
+        self.assertEqual(len(list((root / "vault").rglob("*.md"))), 4)
+
+        archived = status["document_id"]
+        for asset in runtime.store.spool.root.glob("*.bin"):
+            asset.unlink()
+        failed = await correct("split")
+        self.assertEqual(failed["document_id"], archived)
+        self.assertEqual(failed["group_count"], 1)
+        self.assertEqual(failed["control_error"], "regroup_assets_unavailable")
+        self.assertEqual(len(list((root / "vault").rglob("*.md"))), 4)
 
     async def check_move(self, api, root, job_id, headers, capture):
         archive = root / "vault" / "Archive"

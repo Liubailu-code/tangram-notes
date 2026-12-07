@@ -311,4 +311,6 @@ async def process(job, client, notes, llm, vlm, media_enabled, *, checkpoint=Non
                                       job["id"], job["lease_id"], warning)
     if checkpoint is not None:
         await checkpoint(job, warning)
+    if label := job.get("revision_label"):
+        sections.insert(0, f"> {label}. Previous notes were retained.")
     return await notes.create(job, "\n\n".join(sections)), warning

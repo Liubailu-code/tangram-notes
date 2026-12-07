@@ -11,6 +11,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from .core.aggregator import append_text, available_at, fits_batch
+from .core.revisions import note_key, output_revision
 from .stores.base import AssetSpool
 
 WAKE_KEY = "capture:wake"
@@ -58,6 +59,8 @@ async def initialize(pool):
         await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_requested_at timestamptz")
         await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_note integer")
         await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_error text")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS active_revision text NOT NULL DEFAULT ''")
+        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_revision text")
 
 
 async def submit(pool, capture):
@@ -134,20 +137,33 @@ async def wake(redis):
 async def move(pool, job_id, path, note_index, reply_to):
     return await pool.fetchrow(
         """UPDATE capture_jobs SET control_command='move', control_path=$2, control_note=$3,
-                  control_error=NULL, control_requested_at=now(), state='queued', attempts=0, available_at=now()
+                  control_error=NULL, control_revision=NULL, control_requested_at=now(),
+                  state='queued', attempts=0, available_at=now()
            WHERE id=$1 AND reply_to=$4 AND state='succeeded' AND document_id IS NOT NULL
              AND (group_count=1 AND COALESCE($3,1)=1 OR group_count>1 AND $3 BETWEEN 1 AND group_count)
            RETURNING id, state""", job_id, path, note_index, reply_to)
 
 
+async def regroup(pool, job_id, command, reply_to):
+    return await pool.fetchrow(
+        """UPDATE capture_jobs SET control_command=$2, control_revision=$3, control_error=NULL,
+                    control_path=NULL, control_note=NULL, control_requested_at=now(),
+                    state='queued', attempts=0, available_at=now()
+           WHERE id=$1 AND reply_to=$4 AND state='succeeded' AND document_id IS NOT NULL
+             AND created_at>now()-interval '48 hours' AND video_url=''
+             AND jsonb_array_length(image_refs)>=2
+             AND ($2='split' AND group_count<jsonb_array_length(image_refs) OR $2='merge' AND group_count>1)
+           RETURNING id,state""", job_id, command, uuid4().hex, reply_to)
+
+
 async def claim(pool):
     async with pool.acquire() as connection, connection.transaction():
         await connection.execute(
-            """UPDATE capture_jobs SET state=CASE WHEN control_command='move' THEN 'succeeded' ELSE 'failed' END,
-                 error=CASE WHEN control_command='move' THEN error ELSE 'lease_expired' END,
-                 control_error=CASE WHEN control_command='move' THEN 'lease_expired' ELSE control_error END,
+            """UPDATE capture_jobs SET state=CASE WHEN control_command IS NOT NULL THEN 'succeeded' ELSE 'failed' END,
+                 error=CASE WHEN control_command IS NOT NULL THEN error ELSE 'lease_expired' END,
+                 control_error=CASE WHEN control_command IS NOT NULL THEN 'lease_expired' ELSE control_error END,
                  control_command=NULL, lease_id=NULL, lease_until=NULL,
-                 notify_after=CASE WHEN control_command IS DISTINCT FROM 'move' AND reply_to<>'' THEN now()
+                 notify_after=CASE WHEN control_command IS NULL AND reply_to<>'' THEN now()
                                    ELSE notify_after END
                WHERE state='running' AND lease_until<=now() AND attempts>=3"""
         )
@@ -196,8 +212,9 @@ async def finish(pool, job, *, document=None, warning=None, error=None, retry=Tr
     )
 
 
-async def list_notes(pool, batch_id):
-    return await pool.fetch("SELECT * FROM capture_notes WHERE batch_id=$1 ORDER BY note_key", batch_id)
+async def list_notes(pool, batch_id, revision=""):
+    return await pool.fetch("""SELECT * FROM capture_notes WHERE batch_id=$1 AND revision=$2
+                            ORDER BY note_key""", batch_id, revision)
 
 
 async def finish_move(pool, job, *, document=None, error=None, retry=True):
@@ -209,7 +226,8 @@ async def finish_move(pool, job, *, document=None, error=None, retry=True):
         if error is None:
             await connection.execute("""UPDATE capture_notes SET document_id=$3, path=$4
                 WHERE batch_id=$1 AND note_key=$2 AND state='succeeded'""",
-                                     job["id"], str(index - 1), document, job["control_path"])
+                                     job["id"], note_key(job["active_revision"], index - 1),
+                                     document, job["control_path"])
         await connection.execute("""UPDATE capture_jobs SET
             state=CASE WHEN $3 THEN 'queued' ELSE 'succeeded' END,
             control_command=CASE WHEN $3 THEN control_command END, control_error=$4,
@@ -218,6 +236,26 @@ async def finish_move(pool, job, *, document=None, error=None, retry=True):
             lease_id=NULL, lease_until=NULL, available_at=now()+attempts*interval '30 seconds'
             WHERE id=$1 AND lease_id=$2""", job["id"], job["lease_id"], pending,
                                  error, error is None and index == 1, document)
+
+
+async def finish_regroup(pool, job, *, document=None, warning=None, error=None, retry=True):
+    pending = error is not None and retry and job["attempts"] < 3
+    await pool.execute("""UPDATE capture_jobs SET
+        state=CASE WHEN $3 THEN 'queued' ELSE 'succeeded' END,
+        control_command=CASE WHEN $3 THEN control_command END, control_error=$4,
+        active_revision=CASE WHEN $5 THEN control_revision ELSE active_revision END,
+        document_id=CASE WHEN $5 THEN $6 ELSE document_id END,
+        document_title=CASE WHEN $5 THEN $7 ELSE document_title END,
+        document_path=CASE WHEN $5 THEN $8 ELSE document_path END,
+        document_tags=CASE WHEN $5 THEN $9::jsonb ELSE document_tags END,
+        group_count=CASE WHEN $5 THEN $10 ELSE group_count END,
+        group_reason=CASE WHEN $5 THEN $11 ELSE group_reason END,
+        warning=CASE WHEN $5 THEN $12 ELSE warning END, lease_id=NULL, lease_until=NULL,
+        available_at=now()+attempts*interval '30 seconds'
+        WHERE id=$1 AND lease_id=$2 AND lease_until>clock_timestamp()""",
+                       job["id"], job["lease_id"], pending, error, error is None, document,
+                       job.get("note_title"), job.get("note_path"), json.dumps(list(job.get("note_tags", ()))),
+                       job["group_count"], job["group_reason"], warning)
 
 
 async def _lock_batch_lease(connection, job):
@@ -230,9 +268,10 @@ async def save_plan(pool, job, groups):
     async with pool.acquire() as connection, connection.transaction():
         if not await _lock_batch_lease(connection, job):
             return False
-        await connection.executemany("""INSERT INTO capture_notes (batch_id,id,note_key,image_indexes)
-            VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT(batch_id,note_key) DO NOTHING""",
-                                     [(job["id"], note_id, str(i), json.dumps(indexes))
+        revision = output_revision(job)
+        await connection.executemany("""INSERT INTO capture_notes (batch_id,id,note_key,image_indexes,revision)
+            VALUES ($1,$2,$3,$4::jsonb,$5) ON CONFLICT(batch_id,note_key) DO NOTHING""",
+                                     [(job["id"], note_id, note_key(revision, i), json.dumps(indexes), revision)
                                       for i, (note_id, indexes) in enumerate(groups)])
         return True
 

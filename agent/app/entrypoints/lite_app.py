@@ -15,8 +15,8 @@ from uuid import UUID
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 
-from ..contracts import Correction, capture_body, prepare, prepare_move
-from ..core.orchestrator import apply_move, completed_documents, process_capture
+from ..contracts import Correction, capture_body, prepare, prepare_correction
+from ..core.orchestrator import apply_move, apply_regroup, completed_documents, process_capture
 from ..notifications import deliver_notice
 from ..processing import Model, ProcessingError, SiYuan
 from ..sinks import MarkdownVaultSink, Note, NoteSinkError
@@ -114,14 +114,13 @@ class _LiteRuntime:
             resolved = dict(job)
             resolved["images"] = [self.store.spool.get(digest) for digest in job.get("images", [])]
             resolved["pool"] = None
+            if resolved.get("control_command") in {"split", "merge"}:
+                await apply_regroup(resolved, self.client, notes, llm, vlm, self.store, self.store.finish_regroup)
+                continue
             try:
                 async with asyncio.timeout(1740):
-                    if resolved.get("control_command") in {"split", "merge"}:
-                        document = resolved.get("document_id")
-                        warning = ",".join(filter(None, [resolved.get("warning"), "correction_reprocess_required"]))
-                    else:
-                        document, warning = await process_capture(
-                            resolved, self.client, notes, llm, vlm, media_enabled, self.store)
+                    document, warning = await process_capture(
+                        resolved, self.client, notes, llm, vlm, media_enabled, self.store)
             except ProcessingError as error:
                 await self.store.finish(job, error=str(error), retry=error.retry)
             except Exception:
@@ -213,7 +212,7 @@ async def status(job_id: UUID, request: Request):
     result = {key: row.get(key) for key in ("id", "state", "attempts", "document_id", "document_title",
                                            "document_path", "document_tags", "group_count", "group_reason",
                                            "warning", "error", "control_error")}
-    groups = await runtime.store.list_notes(job_id)
+    groups = await runtime.store.list_notes(job_id, row["active_revision"])
     if len(groups) > 1:
         result["documents"] = completed_documents(groups)
     return result
@@ -222,11 +221,14 @@ async def status(job_id: UUID, request: Request):
 @app.post("/api/v1/jobs/{job_id}/command", status_code=202)
 async def command(job_id: UUID, request: Request, payload: Correction):
     gateway = _scope(request) == "gateway"
-    path = prepare_move(payload, gateway)
+    path = prepare_correction(payload, gateway)
     row = await runtime.store.get(str(job_id))
     if not row or row["reply_to"] != payload.reply_to:
         raise HTTPException(404, "job not found")
-    updated = await runtime.store.move(str(job_id), path, payload.note_index, payload.reply_to)
+    if payload.command == "move":
+        updated = await runtime.store.move(str(job_id), path, payload.note_index, payload.reply_to)
+    else:
+        updated = await runtime.store.regroup(str(job_id), payload.command, payload.reply_to)
     if not updated:
-        raise HTTPException(409, "select a completed note by its index")
-    return {"id": str(updated["id"]), "state": updated["state"], "command": "move"}
+        raise HTTPException(409, "batch does not allow this correction")
+    return {"id": str(updated["id"]), "state": updated["state"], "command": payload.command}

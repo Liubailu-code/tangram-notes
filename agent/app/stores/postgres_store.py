@@ -38,8 +38,8 @@ class PostgresJobStore:
     async def claim_notice(self):
         return await _legacy().claim_notice(self.pool)
 
-    async def list_notes(self, batch_id):
-        return await _legacy().list_notes(self.pool, batch_id)
+    async def list_notes(self, batch_id, revision=""):
+        return await _legacy().list_notes(self.pool, batch_id, revision)
 
     async def save_plan(self, job, groups):
         return await _legacy().save_plan(self.pool, job, groups)
