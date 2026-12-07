@@ -15,7 +15,8 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 
 from .core.organizer import organize
-from .extractors.cloud_asr import TranscriptionError, transcribe
+from .extractors.audio import TranscriptionError
+from .extractors.voice_asr import transcribe
 from .extractors.web_clipper import clip as clip_web
 from .sinks.base import Taxonomy
 

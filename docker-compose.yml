@@ -109,6 +109,7 @@ services:
       ASSET_SPOOL_PATH: /data/agent/spool
       ASSET_TTL_SECONDS: ${ASSET_TTL_SECONDS:-172800}
       WEB_CLIPPER_ENABLED: ${WEB_CLIPPER_ENABLED:-0}
+      ASR_MODE: ${ASR_MODE:-cloud}
       ASR_BASE_URL: ${ASR_BASE_URL:-}
       ASR_API_KEY: ${ASR_API_KEY:-}
       ASR_MODEL: ${ASR_MODEL:-}
@@ -125,7 +126,7 @@ services:
       siyuan: {condition: service_started}
     volumes:
       - agent_spool:/data/agent/spool
-    networks: [agent_rpc_net, data_net, media_rpc_net, worker_egress_net]
+    networks: [agent_rpc_net, data_net, media_rpc_net, voice_rpc_net, worker_egress_net]
 
   media:
     <<: *service
@@ -146,6 +147,27 @@ services:
     volumes:
       - media_models:/models
     networks: [media_rpc_net, media_egress_net]
+
+  voice-media:
+    <<: *service
+    profiles: [local-asr]
+    build: {context: ./agent, target: media}
+    image: note-agent-media:local
+    command: [uvicorn, app.media:voice_app, --host, 0.0.0.0, --port, "8010", --no-proxy-headers, --limit-concurrency, "4"]
+    init: true
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 4096m
+    pids_limit: 128
+    tmpfs: ["/tmp:size=32m,uid=10001,gid=10001,mode=0700"]
+    environment:
+      WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-small}
+      VOICE_MAX_DURATION_SEC: ${VOICE_MAX_DURATION_SEC:-180}
+      HF_HOME: /models
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - media_models:/models:ro
+    networks: [voice_rpc_net]
 
   siyuan:
     <<: *service
@@ -205,6 +227,7 @@ networks:
   astrbot_egress_net: {}
   worker_egress_net: {}
   media_egress_net: {}
+  voice_rpc_net: {internal: true}
 
 volumes:
   agent_spool: {}

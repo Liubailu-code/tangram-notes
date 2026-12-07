@@ -47,6 +47,14 @@ class ComposeTests(unittest.TestCase):
             for protected in ("postgres", "redis", "siyuan"):
                 self.assertFalse(networks[isolated] & networks[protected])
         self.assertEqual(networks["media"] & networks["agent-worker"], {"media_rpc_net"})
+        voice = services["voice-media"]
+        self.assertEqual(voice["profiles"], ["local-asr"])
+        self.assertEqual(voice["networks"], ["voice_rpc_net"])
+        self.assertTrue(compose["networks"]["voice_rpc_net"]["internal"])
+        self.assertEqual({name for name, values in networks.items() if "voice_rpc_net" in values},
+                         {"voice-media", "agent-worker"})
+        self.assertEqual(voice["volumes"], ["media_models:/models:ro"])
+        self.assertEqual(voice["environment"]["HF_HUB_OFFLINE"], "1")
         self.assertEqual(networks["local-ingress"] & networks["siyuan"], {"siyuan_ingress_net"})
         self.assertEqual(networks["local-ingress"] & networks["agent-api"], {"api_ingress_net"})
         self.assertFalse(networks["local-ingress"] & networks["postgres"])

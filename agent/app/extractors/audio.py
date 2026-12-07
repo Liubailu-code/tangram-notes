@@ -1,9 +1,16 @@
 """Recognize formats accepted by the voice capture endpoint."""
 
 MAX_AUDIO_BYTES = 5 * 1024 * 1024
+WHISPER_MODELS = {"tiny", "base", "small", "medium", "large-v3-turbo"}
 
 
-def audio_file_type(data: bytes) -> tuple[str, str] | None:
+class TranscriptionError(Exception):
+    def __init__(self, code, *, retry=False):
+        super().__init__(code)
+        self.retry = retry
+
+
+def audio_file_type(data: bytes | bytearray) -> tuple[str, str] | None:
     if len(data) < 12:
         return None
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":

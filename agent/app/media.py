@@ -12,10 +12,11 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .contracts import video_url
+from .extractors.audio import MAX_AUDIO_BYTES, WHISPER_MODELS, audio_file_type
 
 PROXY = "http://127.0.0.1:8011"
 VIDEO_HOSTS = ("bilibili.com", "b23.tv", "bilivideo.com", "bilivideo.cn", "hdslb.com", "biliapi.net")
@@ -89,11 +90,18 @@ async def lifespan(_):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+voice_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
 class Video(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: str = Field(max_length=2048)
+
+
+class MediaToolError(ValueError):
+    def __init__(self, code):
+        super().__init__("media tool failed")
+        self.code = code
 
 
 async def command(args, directory, name, timeout, max_bytes):
@@ -110,7 +118,7 @@ async def command(args, directory, name, timeout, max_bytes):
                 proc.kill()
                 await proc.wait()
     if result:
-        raise ValueError("media tool failed")
+        raise MediaToolError(result)
     return out
 
 
@@ -201,8 +209,51 @@ async def transcribe(request: Video):
             with TemporaryDirectory(prefix="note-video-") as tmp:
                 limit = int(os.getenv("VIDEO_MAX_DURATION_SEC", "3600"))
                 model = os.getenv("WHISPER_MODEL_SIZE", "small")
-                if not 1 <= limit <= 3600 or model not in {"tiny", "base", "small", "medium", "large-v3-turbo"}:
+                if not 1 <= limit <= 3600 or model not in WHISPER_MODELS:
                     raise HTTPException(503, "invalid media configuration")
                 return await transcribe_video(url, Path(tmp), limit, model)
     except (httpx.HTTPError, OSError, TimeoutError, ValueError, KeyError, TypeError):
         raise HTTPException(502, "video processing unavailable") from None
+
+
+@voice_app.post("/transcribe-audio")
+async def transcribe_audio(request: Request):
+    if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/octet-stream":
+        raise HTTPException(415, "use application/octet-stream")
+    try:
+        limit = int(os.getenv("VOICE_MAX_DURATION_SEC", "180"))
+    except ValueError:
+        limit = 0
+    model = os.getenv("WHISPER_MODEL_SIZE", "small")
+    if not 1 <= limit <= 600 or model not in WHISPER_MODELS:
+        raise HTTPException(503, "invalid voice configuration")
+    if LOCK.locked():
+        raise HTTPException(503, "media service busy")
+    try:
+        async with LOCK:
+            data = bytearray()
+            async with asyncio.timeout(15):
+                async for chunk in request.stream():
+                    if len(data) + len(chunk) > MAX_AUDIO_BYTES:
+                        raise HTTPException(413, "audio size limit")
+                    data.extend(chunk)
+            kind = audio_file_type(data)
+            if not kind:
+                raise HTTPException(422, "unsupported audio format")
+            with TemporaryDirectory(prefix="note-voice-") as tmp:
+                directory = Path(tmp)
+                path = directory / f"capture.{kind[0]}"
+                path.write_bytes(data)
+                result = await command(
+                    ["app.transcribe", str(path), model, str(limit), "--offline-format", kind[0]],
+                    directory, "transcript.txt", 300, MAX_DOCUMENT,
+                )
+                return {"text": result.read_text(encoding="utf-8")[:MAX_TRANSCRIPT], "source": "whisper"}
+    except MediaToolError as error:
+        if error.code == 64:
+            raise HTTPException(422, "invalid audio or duration exceeds limit") from None
+        if error.code == 78:
+            raise HTTPException(424, "offline model is not available") from None
+        raise HTTPException(502, "audio processing unavailable") from None
+    except (OSError, TimeoutError, ValueError):
+        raise HTTPException(502, "audio processing unavailable") from None

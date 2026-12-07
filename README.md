@@ -279,6 +279,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 | AI 模型（可选） | `VLM_BASE_URL`, `VLM_API_KEY`, `VLM_MODEL` | 否 | OpenAI 兼容 HTTPS 视觉识别接口（全部留空即关闭） |
 | 网页剪藏 | `WEB_CLIPPER_ENABLED` | 否 | 默认关闭。仅在信任提交者且网络已禁止访问内部服务时启用 HTTPS 抓取；关闭或失败时保留原链接 |
 | 云端语音转写（可选） | `ASR_BASE_URL`, `ASR_API_KEY`, `ASR_MODEL` | 否 | 显式配置兼容的 HTTPS 服务和模型；不影响 B 站字幕或本地视频转写 |
+| 语音转写模式 | `ASR_MODE`, `VOICE_MAX_DURATION_SEC` | 否 | `cloud`（默认）、`local`（Full）或 `disabled`；本地模式默认限 180 秒，可设为 1–600 秒 |
 
 ---
 
@@ -331,14 +332,28 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 
 ## 语音收录
 
-在 Lite 或 Full 中配置全部三个 `ASR_*` 变量，重启 Worker 后可收录语音。
+云端模式适用于 Lite 和 Full：配置 `ASR_BASE_URL`、`ASR_API_KEY` 和 `ASR_MODEL`，
+重启 Worker 后即可收录语音。
 HTTP 入口仍为 `POST /api/v1/ingest`，JSON 的 `audio` 字段是 WAV、Ogg 或 MP3 的原始 Base64，
 解码后不超过 5 MiB。每次一条，可带文字，不与图片或视频一起提交。AstrBot 私聊只接受
 已落地到其临时目录中的语音，插件不会自行下载远程音频。
 
-启用后原始语音会送至配置的转写服务；若启用了文本模型，转写结果会进入同一整理流程。
-笔记保存转写文本，原音频仅进入本地素材暂存区，按暂存 TTL 清理。
+云端模式会将原始语音送至配置的服务。若启用了文本模型，转写结果会进入同一整理流程。
+笔记只保存转写文本，原音频在本地素材暂存区按 TTL 清理。
 未配置或转写失败不会写空笔记，可在控制台查看失败原因。
+
+Full 可在 `.env` 中设置 `ASR_MODE=local`，使用独立的离线语音服务。
+首次使用或更换 `WHISPER_MODEL_SIZE` 时先下载模型，然后启动语音服务：
+
+```bash
+docker compose --profile media build media
+docker compose --profile media run --rm --no-deps media python -m app.transcribe --prefetch
+docker compose --profile local-asr up -d --build agent-worker voice-media
+```
+
+预下载需要联网，但不读取任何笔记音频。运行时语音服务只加入内部网络，模型缓存只读，
+本地服务或模型不可用时不会回退到云端。语音原件不出本地服务，
+但若配置了云端 `LLM_*`，转写文本仍可能发送给文本模型。此 profile 无需启用视频转写。
 
 ## 本地开发与测试
 

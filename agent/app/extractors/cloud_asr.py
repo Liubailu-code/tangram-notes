@@ -9,13 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .audio import MAX_AUDIO_BYTES, audio_file_type
-
-
-class TranscriptionError(Exception):
-    def __init__(self, code, *, retry=False):
-        super().__init__(code)
-        self.retry = retry
+from .audio import MAX_AUDIO_BYTES, TranscriptionError, audio_file_type
 
 
 def configured() -> bool:
