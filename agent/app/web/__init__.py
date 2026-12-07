@@ -1,17 +1,74 @@
-"""Small web-facing payload helpers used by Lite's setup/status endpoints."""
+"""Local administration console for Lite and Full."""
 
-from __future__ import annotations
+from pathlib import Path
+from typing import Literal
+from uuid import UUID
 
-import os
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+
+from ..core.orchestrator import completed_documents
+
+ASSETS = Path(__file__).with_name("static")
+PRIVATE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+PAGE_HEADERS = {
+    **PRIVATE_HEADERS,
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+}
+JOB_FIELDS = ("id", "state", "attempts", "document_id", "document_title", "document_path",
+              "document_tags", "group_count", "group_reason", "warning", "error", "control_error", "created_at")
+State = Literal["queued", "running", "succeeded", "failed"]
 
 
-def setup_payload() -> dict[str, str | bool]:
-    return {
-        "configured": bool(os.getenv("INTERNAL_API_TOKEN")),
-        "sink": os.getenv("NOTE_SINK", "markdown_vault"),
-        "vault": os.getenv("MARKDOWN_VAULT_PATH", "data/vault"),
-    }
+def require_personal(request, scope):
+    if scope(request) != "personal":
+        raise HTTPException(403, "personal token required", headers=PRIVATE_HEADERS)
 
 
-def dashboard_payload(*, state: str = "all") -> dict[str, str]:
-    return {"state": state, "route": os.getenv("DEPLOYMENT_ROUTE", "lite")}
+def console_routes(scope, get_store):
+    router = APIRouter()
+
+    @router.get("/console")
+    async def console():
+        return FileResponse(ASSETS / "console.html", media_type="text/html", headers=PAGE_HEADERS)
+
+    @router.get("/console-assets/{name}")
+    async def assets(name: Literal["console.css", "console.js", "mark.svg"]):
+        return FileResponse(ASSETS / name, headers=PAGE_HEADERS)
+
+    @router.get("/dashboard")
+    async def dashboard(request: Request, response: Response, limit: int = 20, state: State | None = None):
+        require_personal(request, scope)
+        response.headers.update(PRIVATE_HEADERS)
+        rows = await get_store(request).list_recent(limit, state)
+        return {"items": [{key: row.get(key) for key in JOB_FIELDS} for row in rows]}
+
+    @router.get("/api/v1/admin/jobs/{job_id}")
+    async def detail(job_id: UUID, request: Request, response: Response):
+        require_personal(request, scope)
+        jobs = get_store(request)
+        row = await jobs.get(job_id)
+        if not row:
+            raise HTTPException(404, "job not found", headers=PRIVATE_HEADERS)
+        response.headers.update(PRIVATE_HEADERS)
+        output = {key: row.get(key) for key in JOB_FIELDS}
+        notes = await jobs.list_notes(job_id, row["active_revision"])
+        output["documents"] = completed_documents(notes)
+        if not output["documents"] and row["document_id"]:
+            output["documents"] = [{"note_index": 1, "document_id": row["document_id"],
+                                    "title": row["document_title"], "path": row["document_path"], "tags": []}]
+        return output
+
+    @router.post("/api/v1/admin/jobs/{job_id}/retry", status_code=202)
+    async def retry(job_id: UUID, request: Request, response: Response):
+        require_personal(request, scope)
+        if not await get_store(request).retry_failed(job_id):
+            raise HTTPException(409, "only failed captures can be retried", headers=PRIVATE_HEADERS)
+        response.headers.update(PRIVATE_HEADERS)
+        return {"id": job_id, "state": "queued"}
+
+    return router

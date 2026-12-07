@@ -5,11 +5,13 @@ from contextlib import asynccontextmanager
 from uuid import UUID
 
 import asyncpg
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 
 from . import store
 from .contracts import Correction, capture_body, prepare, prepare_correction
 from .core.orchestrator import completed_documents
+from .stores.postgres_store import PostgresJobStore
+from .web import PRIVATE_HEADERS, console_routes, require_personal
 
 
 def secret(name, optional=False):
@@ -55,25 +57,22 @@ async def health():
     return {"status": "ok"}
 
 
-@app.get("/dashboard")
-async def dashboard(request: Request, limit: int = 20):
-    scope(request)
-    limit = max(1, min(limit, 100))
-    rows = await app.state.pool.fetch("""SELECT id,state,document_id,document_title,document_path,
-        document_tags,group_count,warning,error,created_at FROM capture_jobs
-        ORDER BY created_at DESC LIMIT $1""", limit)
-    return {"items": [dict(row) for row in rows]}
+app.include_router(console_routes(scope, lambda request: PostgresJobStore(
+    request.app.state.pool, request.app.state.redis)))
 
 
 @app.get("/setup")
-async def setup():
+async def setup(request: Request, response: Response):
+    require_personal(request, scope)
+    response.headers.update(PRIVATE_HEADERS)
     return {"configured": bool(os.getenv("INTERNAL_API_TOKEN")),
-            "route": "full", "sink": os.getenv("NOTE_SINK", "siyuan"),
-            "siyuan_base_url": os.getenv("SIYUAN_BASE_URL") or "http://siyuan:6806"}
+            "route": "full", "sink": "siyuan", "check_target": "postgres"}
 
 
 @app.post("/setup/check")
-async def setup_check():
+async def setup_check(request: Request, response: Response):
+    require_personal(request, scope)
+    response.headers.update(PRIVATE_HEADERS)
     try:
         await app.state.pool.fetchval("SELECT 1")
     except (asyncpg.PostgresError, OSError, TimeoutError):

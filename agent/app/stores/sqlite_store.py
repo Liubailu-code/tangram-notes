@@ -355,16 +355,28 @@ class SQLiteJobStore:
         async with self._lock:
             return await asyncio.to_thread(self._get_sync, job_id)
 
-    def _recent_sync(self, limit: int) -> list[dict[str, Any]]:
-        rows = self._open().execute("""SELECT id,state,document_id,document_title,document_path,
-            document_tags,group_count,warning,error,created_at FROM capture_batches
-            ORDER BY created_at DESC LIMIT ?""", (limit,)).fetchall()
+    def _recent_sync(self, limit: int, state: str | None) -> list[dict[str, Any]]:
+        rows = self._open().execute("""SELECT id,state,attempts,document_id,document_title,document_path,
+            document_tags,group_count,group_reason,warning,error,control_error,created_at FROM capture_batches
+            WHERE (?1 IS NULL OR state=?1) ORDER BY created_at DESC LIMIT ?2""", (state, limit)).fetchall()
         return [dict(row) for row in rows]
 
-    async def list_recent(self, limit: int = 20) -> list[dict[str, Any]]:
+    async def list_recent(self, limit: int = 20, state: str | None = None) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 100))
         async with self._lock:
-            return await asyncio.to_thread(self._recent_sync, limit)
+            return await asyncio.to_thread(self._recent_sync, limit, state)
+
+    def _retry_failed_sync(self, batch_id):
+        return self._open().execute("""UPDATE capture_batches SET state='queued',attempts=0,
+            available_at=?,error=NULL,lease_id=NULL,lease_until=NULL,notify_after=NULL
+            WHERE id=? AND state='failed' AND control_command IS NULL""", (time.time(), str(batch_id))).rowcount == 1
+
+    async def retry_failed(self, batch_id):
+        async with self._lock:
+            updated = await asyncio.to_thread(self._retry_failed_sync, batch_id)
+        if updated:
+            await self.wakeup.wake()
+        return updated
 
     def _move_sync(self, job_id, path, note_index, reply_to):
         now = time.time()

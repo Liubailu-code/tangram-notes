@@ -1,0 +1,116 @@
+<!doctype html>
+<!--
+  Refresh icon: Lucide, copyright (c) 2026 Lucide Icons and Contributors.
+  Permission to use, copy, modify, and/or distribute this software for any
+  purpose with or without fee is hereby granted, provided that the above
+  copyright notice and this permission notice appear in all copies.
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+  Close icon: Feather, copyright (c) 2013-present Cole Bemis.
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tangram Notes · 收录控制台</title>
+  <link rel="icon" href="/console-assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/console-assets/console.css">
+  <script defer src="/console-assets/console.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="frame top-inner">
+      <div class="brand"><img src="/console-assets/mark.svg" alt="" width="32" height="32">Tangram Notes</div>
+      <button id="lock" type="button" hidden>锁定</button>
+    </div>
+  </header>
+  <main class="frame">
+    <div class="page-head">
+      <h1>收录控制台</h1>
+      <div id="route" class="route" hidden></div>
+    </div>
+    <form id="unlock" class="unlock" autocomplete="off" method="post">
+      <label for="token">个人访问令牌</label>
+      <div class="form-line">
+        <input id="token" type="password" required autocomplete="off" spellcheck="false">
+        <button type="submit" class="primary">解锁</button>
+      </div>
+    </form>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section id="console" hidden>
+      <nav class="tabs" aria-label="控制台视图">
+        <button type="button" id="jobs-tab" aria-pressed="true">收录任务</button>
+        <button type="button" id="setup-tab" aria-pressed="false">连接检查</button>
+      </nav>
+      <section id="jobs" aria-labelledby="jobs-tab">
+        <div class="tools">
+          <div id="count" class="secondary" role="status"></div>
+          <div class="controls">
+            <select id="state" aria-label="按状态筛选">
+              <option value="">全部状态</option>
+              <option value="queued">排队中</option>
+              <option value="running">处理中</option>
+              <option value="succeeded">已归档</option>
+              <option value="failed">失败</option>
+            </select>
+            <button id="refresh" type="button" class="icon" aria-label="刷新" title="刷新">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <table>
+          <thead><tr><th scope="col">任务</th><th scope="col">状态</th><th scope="col" class="time">收录时间</th></tr></thead>
+          <tbody id="results"></tbody>
+        </table>
+        <p id="empty" class="empty" hidden>没有符合条件的任务</p>
+      </section>
+      <section id="setup" aria-labelledby="setup-tab" hidden>
+        <dl class="fields">
+          <dt>部署路线</dt><dd id="setup-route"></dd>
+          <dt>笔记后端</dt><dd id="sink"></dd>
+          <dt>检查目标</dt><dd id="target"></dd>
+        </dl>
+        <button id="check" type="button" class="primary">检查连接</button>
+        <p id="check-result" class="notice" role="status" hidden></p>
+      </section>
+    </section>
+  </main>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="dialog-head">
+      <h2 id="detail-title">任务详情</h2>
+      <button id="close" type="button" class="icon" aria-label="关闭" title="关闭">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <dl id="detail-fields" class="fields"></dl>
+    <h3>归档笔记</h3>
+    <ol id="documents"></ol>
+    <p id="no-documents" hidden>暂无归档笔记</p>
+    <footer><button id="retry" type="button" class="primary" hidden>重试任务</button></footer>
+    <p id="detail-result" class="notice" role="status" hidden></p>
+  </dialog>
+</body>
+</html>

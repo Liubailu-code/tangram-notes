@@ -13,7 +13,7 @@ from pathlib import Path
 from uuid import UUID
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 
 from ..contracts import Correction, capture_body, prepare, prepare_correction
 from ..core.orchestrator import apply_move, apply_regroup, completed_documents, process_capture
@@ -21,6 +21,7 @@ from ..notifications import deliver_notice
 from ..processing import Model, ProcessingError, SiYuan
 from ..sinks import MarkdownVaultSink, Note, NoteSinkError
 from ..stores import AssetSpool, SQLiteJobStore
+from ..web import PRIVATE_HEADERS, console_routes, require_personal
 
 
 def _path(name: str, default: str) -> Path:
@@ -169,27 +170,30 @@ async def health():
     return {"status": "ok", "configured": bool(_token("INTERNAL_API_TOKEN")), "store": "sqlite"}
 
 
+app.include_router(console_routes(_scope, lambda _: runtime.store))
+
+
 @app.get("/setup")
-async def setup():
+async def setup(request: Request, response: Response):
+    require_personal(request, _scope)
+    response.headers.update(PRIVATE_HEADERS)
     return {"configured": bool(_token("INTERNAL_API_TOKEN")),
-            "sink": os.getenv("NOTE_SINK", "markdown_vault"),
-            "vault": os.getenv("MARKDOWN_VAULT_PATH", "data/vault")}
+            "route": "lite", "sink": os.getenv("NOTE_SINK", "markdown_vault"), "check_target": "sink"}
 
 
 @app.post("/setup/check")
-async def setup_check():
+async def setup_check(request: Request, response: Response):
+    require_personal(request, _scope)
+    response.headers.update(PRIVATE_HEADERS)
     if runtime.notes is None:
         raise HTTPException(503, "worker is starting")
     try:
-        return await runtime.notes.health_check()
+        result = await runtime.notes.health_check()
     except Exception:
         raise HTTPException(503, "sink unavailable") from None
-
-
-@app.get("/dashboard")
-async def dashboard(request: Request, limit: int = 20):
-    _scope(request)
-    return {"items": await runtime.store.list_recent(limit)}
+    if not result.get("ok"):
+        raise HTTPException(503, "sink unavailable")
+    return {"ok": True}
 
 
 @app.post("/api/v1/ingest", status_code=202)
