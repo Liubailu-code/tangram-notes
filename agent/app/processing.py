@@ -96,7 +96,7 @@ class SiYuan:
             raise ProcessingError("siyuan_path_conflict", retry=False)
         return None
 
-    async def asset(self, image):
+    async def asset(self, image, _job):
         digest = hashlib.sha256(image).hexdigest()
         name = f"capture-{digest}.jpg"
         await self.call("file/putFile", data={"path": f"/data/assets/{name}", "isDir": "false",
@@ -247,8 +247,8 @@ async def process(job, client, notes, llm, vlm, media_enabled, *, checkpoint=Non
 
     for i, data in enumerate(job["images"]):
         image = await asyncio.to_thread(normalize_image, data)
-        path = await notes.asset(image)
-        sections.append(f"![截图]({path})")
+        if path := await notes.asset(image, job):
+            sections.append(f"![截图]({path})")
         if vlm.url:
             if "image_descriptions" in job:
                 description = job["image_descriptions"][i]

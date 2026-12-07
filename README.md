@@ -24,7 +24,7 @@
 
 | 路线 | 适用场景 | 启动命令 |
 | --- | --- | --- |
-| Lite BYO-Notes | 已有思源、Joplin、Obsidian、Logseq 或本地 Markdown 库 | `docker compose -f deploy/compose.lite.yml up -d` |
+| Lite BYO-Notes | 已有思源、Joplin、Memos、Obsidian、Logseq 或本地 Markdown 库 | `docker compose -f deploy/compose.lite.yml up -d` |
 | Full Self-Hosted | 需要 PostgreSQL/Redis/思源隔离全栈 | `docker compose -f deploy/compose.full.yml up -d` |
 
 Lite 使用 SQLite WAL 保存元数据，图片进入带 TTL 清理的本地 spool；
@@ -56,6 +56,14 @@ Full 检查 PostgreSQL。修改配置仍通过环境变量；控制台不保存�
 4. 启动后在本地控制台检查后端，再发一条带截图的测试收录。检查会验证令牌和目标笔记本，不会写入测试笔记。
 
 Joplin 归档固定写入上述笔记本；截图作为原生附件。任务重试不会覆盖用户已编辑的笔记。当前不支持 Joplin 的 `/move`、原生标签或关联笔记搜索。已经完成的收录不会因切换后端而迁移；切换前先处理完待归档任务。
+
+### Lite 接入 Memos
+
+1. 在 Memos 26.11.3 中为收录账号创建独立的[个人访问令牌](https://usememos.com/docs/integrations/api-access)。
+2. 设置 `NOTE_SINK=memos`、`MEMOS_API_TOKEN` 和 `MEMOS_BASE_URL`。地址填实例根地址，不加 `/api`；非回环地址必须使用 HTTPS。从容器部署时，填容器能访问的 HTTPS 地址。旧版 `/api/v1` 和 Blinko 不在支持范围内。
+3. 启动后在本地控制台检查后端，再发一条带截图的测试收录。检查只验证令牌，不写入内容。
+
+条目以 `PRIVATE` 创建，不加入共享空间；截图作为原生附件，整理出的标签写为 `#标签`。重试不会覆盖已写入的条目。当前不支持 `/move` 或关联笔记搜索。若附件上传后条目未能创建，重试会复用这些附件；放弃任务后可能需要在 Memos 中清理未关联附件。
 
 ## 为什么做这个项目
 
@@ -394,9 +402,9 @@ python scripts/repository_audit.py
 
 当前版本聚焦于**稳定、安全、低摩擦地跑通「多端收录 → 自动整理 → 思源沉淀」核心闭环**：
 
-- **当前支持**：文本 / Prompt、本地化截图（JPEG/PNG/WebP）、B 站公开单视频及 `b23.tv` 分享链；飞书 / 企业微信 / 可选 QQ / HTTPS 快捷指令入口；思源、Joplin（Lite）和本地 Markdown 库（Lite）归档；任意 OpenAI 兼容 HTTPS LLM & VLM。
+- **当前支持**：文本 / Prompt、本地化截图（JPEG/PNG/WebP）、B 站公开单视频及 `b23.tv` 分享链；飞书 / 企业微信 / 可选 QQ / HTTPS 快捷指令入口；思源归档，Lite 还支持 Joplin、Memos 和本地 Markdown 库；任意 OpenAI 兼容 HTTPS LLM & VLM。
 - **当前限制**：暂不处理视频关键帧抽取、付费/登录态/直播视频；普通网页链接目前按原文本收录，不自动抓取正文；素材在本地 spool 按 TTL 清理，部署者仍应制定备份与留存策略。
-- **欢迎共建的方向**：更多内容源解析、原生标签与多笔记本路由、更多笔记后端适配（如 Memos）等。
+- **欢迎共建的方向**：更多内容源解析、多笔记本路由、跨后端的原生标签与关联笔记等。
 
 ---
 

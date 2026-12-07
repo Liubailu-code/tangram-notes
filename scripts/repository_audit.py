@@ -14,6 +14,7 @@ TOKEN_PATTERNS = {
     "private key": rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
     "GitHub token": rb"\b(?:gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{40,})\b",
     "provider token": rb"\bsk-(?:ant-)?[A-Za-z0-9_-]{30,}\b",
+    "Memos token": rb"\bmemos_pat_[A-Za-z0-9_-]{20,}\b",
     "credential URL": rb"https?://[^\s/@:]+:[^\s/@]+@",
 }
 

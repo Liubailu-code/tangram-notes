@@ -21,7 +21,8 @@ from ..core.orchestrator import apply_move, apply_regroup, completed_documents, 
 from ..notifications import deliver_notice
 from ..processing import Model, ProcessingError, SiYuan
 from ..sinks import MarkdownVaultSink, Note, NoteSinkError
-from ..sinks.joplin import JoplinError, JoplinSink
+from ..sinks.joplin import JoplinSink
+from ..sinks.memos import MemosSink
 from ..stores import AssetSpool, SQLiteJobStore
 from ..web import PRIVATE_HEADERS, console_routes, require_personal
 
@@ -33,12 +34,12 @@ def _path(name: str, default: str) -> Path:
 async def _sink_operation(operation):
     try:
         return await operation
-    except JoplinError as error:
+    except NoteSinkError as error:
         raise ProcessingError(str(error), retry=error.retry) from None
 
 
 class _SinkNotes:
-    def __init__(self, sink: MarkdownVaultSink | JoplinSink):
+    def __init__(self, sink: MarkdownVaultSink | JoplinSink | MemosSink):
         self.sink = sink
 
     async def existing(self, job):
@@ -61,15 +62,25 @@ class _SinkNotes:
     async def health_check(self):
         return await self.sink.health_check()
 
-    async def asset(self, image):
+    async def asset(self, image, _job):
         digest = hashlib.sha256(image).hexdigest()
         return await _sink_operation(self.sink.upload_asset(image, f"capture-{digest}.jpg"))
 
     async def create(self, job, markdown):
         note = Note(title=job.get("note_title") or f"Capture {job['created_at']:%Y-%m-%d %H%M}",
                     markdown=markdown, capture_id=str(job["id"]),
-                    path=job.get("note_path") or "Inbox", tags=tuple(job.get("note_tags") or ()))
+                    path=job.get("note_path") or "Inbox", tags=tuple(job.get("note_tags") or ()),
+                    metadata={"attachments": tuple(job.get("native_attachments", ()))})
         return await _sink_operation(self.sink.upsert_note(note, str(job["id"])))
+
+
+class _MemosNotes(_SinkNotes):
+    async def asset(self, image, job):
+        digest = hashlib.sha256(image).hexdigest()
+        filename = f"capture-{UUID(str(job['id'])).hex}-{digest}.jpg"
+        name = await _sink_operation(self.sink.upload_asset(image, filename))
+        job.setdefault("native_attachments", []).append(name)
+        return None
 
 
 class _LiteRuntime:
@@ -102,9 +113,10 @@ class _LiteRuntime:
         if sink_name == "siyuan":
             notes = SiYuan(self.client, os.getenv("SIYUAN_API_TOKEN", ""),
                            os.getenv("SIYUAN_DEFAULT_NOTEBOOK_ID", ""))
-        elif sink_name == "joplin":
+        elif sink_name in {"joplin", "memos"}:
             try:
-                notes = _SinkNotes(JoplinSink(self.client))
+                notes = (_SinkNotes(JoplinSink(self.client)) if sink_name == "joplin"
+                         else _MemosNotes(MemosSink(self.client)))
             except ValueError:
                 self.notes_config_error = True
                 return
@@ -248,8 +260,9 @@ async def command(job_id: UUID, request: Request, payload: Correction):
     if not row or row["reply_to"] != payload.reply_to:
         raise HTTPException(404, "job not found")
     if payload.command == "move":
-        if os.getenv("NOTE_SINK", "markdown_vault").lower() == "joplin":
-            raise HTTPException(501, "note move is not supported by the Joplin sink")
+        sink_name = os.getenv("NOTE_SINK", "markdown_vault").lower()
+        if sink_name in {"joplin", "memos"}:
+            raise HTTPException(501, f"note move is not supported by the {sink_name} sink")
         updated = await runtime.store.move(str(job_id), path, payload.note_index, payload.reply_to)
     else:
         updated = await runtime.store.regroup(str(job_id), payload.command, payload.reply_to)

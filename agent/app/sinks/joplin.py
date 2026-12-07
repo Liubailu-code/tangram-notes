@@ -18,9 +18,7 @@ ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 
 
 class JoplinError(NoteSinkError):
-    def __init__(self, code: str, *, retry: bool = False):
-        super().__init__(code)
-        self.retry = retry
+    """A Joplin API operation failed."""
 
 
 class _HideTokenRequests(logging.Filter):

@@ -25,6 +25,10 @@ class Taxonomy:
 class NoteSinkError(RuntimeError):
     """A destination rejected or could not persist a note."""
 
+    def __init__(self, code: str, *, retry: bool = False):
+        super().__init__(code)
+        self.retry = retry
+
 
 class NoteSink(Protocol):
     async def health_check(self) -> dict[str, Any]: ...
