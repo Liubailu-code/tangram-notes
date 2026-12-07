@@ -10,7 +10,9 @@ from . import store
 from .core.orchestrator import apply_move, apply_regroup, process_capture
 from .main import secret
 from .notifications import deliver_notice
-from .processing import ID_PATTERN, Model, ProcessingError, SiYuan
+from .processing import ProcessingError
+from .ai.client import OpenAICompatibleClient, model_config
+from .sinks import create_sink
 from .stores.postgres_store import PostgresJobStore
 
 LOG = logging.getLogger(__name__)
@@ -25,17 +27,22 @@ async def notify(pool, client, token):
 
 
 async def main():
-    token = os.environ["SIYUAN_API_TOKEN"]
-    notebook = os.environ["SIYUAN_DEFAULT_NOTEBOOK_ID"]
-    if not token or not ID_PATTERN.fullmatch(notebook):
-        raise RuntimeError("Set SIYUAN_API_TOKEN and SIYUAN_DEFAULT_NOTEBOOK_ID before starting the worker")
+    sink_name = os.getenv("NOTE_SINK", "siyuan").lower()
+    if sink_name == "siyuan":
+        token = os.getenv("SIYUAN_API_TOKEN", "")
+        if not token:
+            raise RuntimeError("Set SIYUAN_API_TOKEN before starting the worker")
     callback = secret("ASTRBOT_CALLBACK_TOKEN", optional=True)
     enabled = os.getenv("MEDIA_ENABLED", "0") == "1"
     async with (await store.connect()) as pool, store.redis_client() as redis, httpx.AsyncClient(
         timeout=15, trust_env=False, follow_redirects=False,
     ) as client:
-        notes = SiYuan(client, token, notebook)
-        llm, vlm = Model(client, "LLM"), Model(client, "VLM")
+        try:
+            notes = create_sink(client, name=sink_name)
+            llm = OpenAICompatibleClient(client, model_config("LLM"))
+            vlm = OpenAICompatibleClient(client, model_config("VLM"))
+        except ValueError as error:
+            raise RuntimeError(f"invalid sink or AI configuration: {error}") from error
         batches = PostgresJobStore(pool)
         finish_move = partial(store.finish_move, pool)
         finish_regroup = partial(store.finish_regroup, pool)

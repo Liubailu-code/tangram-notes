@@ -66,7 +66,9 @@ async def setup(request: Request, response: Response):
     require_personal(request, scope)
     response.headers.update(PRIVATE_HEADERS)
     return {"configured": bool(os.getenv("INTERNAL_API_TOKEN")),
-            "route": "full", "sink": "siyuan", "check_target": "postgres"}
+            "route": "full", "sink": os.getenv("NOTE_SINK", "siyuan"), "check_target": "postgres",
+            "ai_enabled": bool(os.getenv("AI_BASE_URL") or os.getenv("LLM_BASE_URL")),
+            "callback_ready": bool(os.getenv("ASTRBOT_CALLBACK_TOKEN"))}
 
 
 @app.post("/setup/check")

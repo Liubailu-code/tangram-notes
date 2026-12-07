@@ -52,6 +52,7 @@ class NoteCapture(Star):
         self.gateway = os.getenv("GATEWAY_API_TOKEN", "")
         self.callback = os.getenv("ASTRBOT_CALLBACK_TOKEN", "")
         self.direct_capture = os.getenv("ASTRBOT_DIRECT_CAPTURE", "1") != "0"
+        self.state_path = Path(os.getenv("ASTRBOT_STATE_PATH", "/AstrBot/data/note_capture_state.json"))
         self.pair_code = f"{secrets.randbelow(1_000_000):06d}"
         self.allowlist = set(filter_value.strip() for filter_value in
                              os.getenv("ASTRBOT_ALLOWED_SENDERS", "").split(",") if filter_value.strip())
@@ -61,7 +62,31 @@ class NoteCapture(Star):
         self.receiving = set()
         self.last_jobs = {}
 
+    def _load_state(self):
+        try:
+            payload = json.loads(self.state_path.read_text(encoding="utf-8"))
+            allowlist = payload.get("allowlist", [])
+            jobs = payload.get("last_jobs", {})
+            if isinstance(allowlist, list):
+                self.allowlist.update(str(item) for item in allowlist if isinstance(item, str))
+            if isinstance(jobs, dict):
+                self.last_jobs.update({str(key): str(value) for key, value in jobs.items()
+                                       if isinstance(key, str) and isinstance(value, str)})
+        except (OSError, ValueError, TypeError):
+            logger.warning("Note Capture state file is unavailable; starting with configured bindings")
+
+    def _save_state(self):
+        payload = {"allowlist": sorted(self.allowlist), "last_jobs": self.last_jobs}
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
+            temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary.replace(self.state_path)
+        except OSError:
+            logger.warning("Note Capture state could not be persisted")
+
     async def initialize(self):
+        self._load_state()
         if min(len(self.gateway), len(self.callback)) < 32 or self.gateway == self.callback:
             logger.warning("Note Capture inactive: configure separate gateway/callback tokens")
             return
@@ -151,6 +176,7 @@ class NoteCapture(Star):
             event.stop_event()
             if hmac.compare_digest(bind[1], self.pair_code):
                 self.allowlist.add(sender_key)
+                self._save_state()
                 yield event.plain_result("绑定成功，之后可直接发送笔记内容。")
             else:
                 yield event.plain_result("配对码无效。")
@@ -263,11 +289,12 @@ class NoteCapture(Star):
             yield event.plain_result("未能确认收录，请稍后重试。")
             return
         self.last_jobs[origin] = result["id"]
+        self._save_state()
         if result.get("batched"):
             return
         if result["duplicate"]:
             descriptions = {
-                "succeeded": "已写入思源笔记", "queued": "已排队", "running": "正在处理", "failed": "上次处理失败",
+                "succeeded": "已写入笔记", "queued": "已排队", "running": "正在处理", "failed": "上次处理失败",
             }
             yield event.plain_result(f"已收录过：{descriptions.get(result['state'], '已登记')}。")
         else:

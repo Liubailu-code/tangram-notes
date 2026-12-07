@@ -24,7 +24,7 @@ function lock() {
   activeJob = null;
   if ($("detail").open) $("detail").close();
   for (const id of ["results", "detail-fields", "documents"]) $(id).replaceChildren();
-  for (const id of ["route", "setup-route", "sink", "target", "detail-title", "count"]) $(id).textContent = "";
+  for (const id of ["route", "setup-route", "sink", "vault-path", "ai-status", "callback-status", "target", "detail-title", "count"]) $(id).textContent = "";
   for (const id of ["notice", "detail-result", "check-result"]) message(id);
   $("console").hidden = $("lock").hidden = $("route").hidden = true;
   $("unlock").hidden = false;
@@ -32,11 +32,12 @@ function lock() {
   $("token").focus();
 }
 
-async function request(path, method = "GET") {
+async function request(path, method = "GET", body = null) {
   const current = session;
   const result = await fetch(path, {
     method, signal: current.controller.signal, cache: "no-store", redirect: "error",
-    headers: {"X-Internal-Token": current.token},
+    headers: {"X-Internal-Token": current.token, ...(body ? {"Content-Type": "application/json"} : {})},
+    body: body ? JSON.stringify(body) : undefined,
   });
   if (session !== current) throw new DOMException("Session closed", "AbortError");
   if (result.status === 401 || result.status === 403) {
@@ -49,6 +50,32 @@ async function request(path, method = "GET") {
     throw new Error("请求未完成，请稍后重试。");
   }
   return result.json();
+}
+
+async function imageBase64(file) {
+  if (!file) return "";
+  if (file.size > 5 * 1024 * 1024) throw new Error("截图不能超过 5 MiB。");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function watchQuick(id) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const job = await request("/api/v1/admin/jobs/" + encodeURIComponent(id));
+    message("quick-result", `状态：${labels[job.state] || job.state}` +
+      (job.document_path ? `，路径：/${job.document_path}` : ""));
+    if (["succeeded", "failed"].includes(job.state)) {
+      if (job.error) message("quick-result", `处理失败：${job.error}`, true);
+      await refresh();
+      return;
+    }
+  }
+  message("quick-result", "任务仍在处理中，可在任务列表查看。", false);
 }
 
 function showDate(value) {
@@ -160,6 +187,9 @@ $("unlock").addEventListener("submit", async (event) => {
     const setup = await request("/setup");
     $("route").textContent = $("setup-route").textContent = setup.route === "full" ? "Full" : "Lite";
     $("sink").textContent = {markdown_vault: "Markdown Vault", siyuan: "思源笔记"}[setup.sink] || setup.sink;
+    $("vault-path").textContent = setup.vault_path || "由远端笔记后端管理";
+    $("ai-status").textContent = setup.ai_enabled ? "已启用" : "未启用（仍可无 AI 归档）";
+    $("callback-status").textContent = setup.callback_ready ? "已配置" : "未配置（仅控制台可用）";
     $("target").textContent = setup.check_target === "postgres" ? "PostgreSQL" : "笔记后端";
     $("unlock").hidden = true;
     $("console").hidden = $("route").hidden = $("lock").hidden = false;
@@ -181,6 +211,27 @@ $("jobs-tab").addEventListener("click", () => view(false));
 $("setup-tab").addEventListener("click", () => view(true));
 $("close").addEventListener("click", () => $("detail").close());
 $("detail").addEventListener("close", () => { activeJob = null; });
+
+$("quick-capture").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("button[type=submit]");
+  if (button.disabled) return;
+  button.disabled = true;
+  message("quick-result", "正在提交…");
+  try {
+    const image = await imageBase64($("quick-image").files[0]);
+    const text = $("quick-text").value.trim();
+    if (!text && !image) throw new Error("请填写文字或选择截图。");
+    const result = await request("/api/v1/admin/capture", "POST", {text, images: image ? [image] : []});
+    $("quick-text").value = "";
+    $("quick-image").value = "";
+    message("quick-result", `已提交：${result.id}，正在处理…`);
+    await refresh();
+    await watchQuick(result.id);
+  } catch (error) {
+    if (error.name !== "AbortError") message("quick-result", error.message, true);
+  } finally { button.disabled = false; }
+});
 
 $("check").addEventListener("click", async () => {
   $("check").disabled = true;

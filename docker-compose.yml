@@ -106,6 +106,7 @@ services:
       SIYUAN_API_TOKEN: ${SIYUAN_API_TOKEN:-}
       SIYUAN_DEFAULT_NOTEBOOK_ID: ${SIYUAN_DEFAULT_NOTEBOOK_ID:-}
       SIYUAN_BASE_URL: ${SIYUAN_BASE_URL:-}
+      NOTE_SINK: ${NOTE_SINK:-siyuan}
       ASSET_SPOOL_PATH: /data/agent/spool
       ASSET_TTL_SECONDS: ${ASSET_TTL_SECONDS:-172800}
       WEB_CLIPPER_ENABLED: ${WEB_CLIPPER_ENABLED:-0}
@@ -121,6 +122,9 @@ services:
       VLM_BASE_URL: ${VLM_BASE_URL:-}
       VLM_API_KEY: ${VLM_API_KEY:-}
       VLM_MODEL: ${VLM_MODEL:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
     depends_on:
       agent-api: {condition: service_healthy}
       siyuan: {condition: service_started}

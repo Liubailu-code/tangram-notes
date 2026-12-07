@@ -14,6 +14,8 @@
 .env
 .env.*
 !.env.example
+!.env.lite.example
+!.env.full.example
 *.db
 *.db-*
 *.sqlite

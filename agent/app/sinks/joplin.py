@@ -99,6 +99,11 @@ class JoplinSink:
     async def list_taxonomy(self) -> Taxonomy:
         return Taxonomy()
 
+    def format_link(self, item):
+        title = item.get("title", "") if isinstance(item, dict) else str(item)
+        title = re.sub(r"[\r\n\[\]]+", " ", str(title)).strip() or "Untitled"
+        return f"[[{title}]]"
+
     async def search_related(self, query: str, k: int = 3) -> tuple[dict[str, str], ...]:
         return ()
 

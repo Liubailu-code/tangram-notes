@@ -43,6 +43,13 @@ label { display: block; margin-bottom: 8px; font-weight: 600; }
 .tabs button { border: 0; border-radius: 0; background: transparent; border-bottom: 2px solid transparent; }
 .tabs [aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 650; }
 .tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-block: 14px; }
+.quick { margin-block: 18px 24px; padding: 16px; border: 1px solid var(--line); background: var(--paper); }
+.quick-head, .quick-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.quick-form label { margin-top: 12px; }
+.quick-form textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: inherit; }
+.quick-actions { margin-top: 10px; }
+.quick-actions input { min-height: 40px; max-width: 100%; padding-inline: 0; border: 0; background: transparent; }
+.quick + .tools { margin-top: 0; }
 .controls { display: flex; gap: 8px; }
 .icon { width: 40px; display: inline-grid; place-items: center; padding: 0; flex: none; }
 .icon svg { width: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

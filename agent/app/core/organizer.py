@@ -93,7 +93,9 @@ def render(note: StructuredNote, capture_id: str) -> str:
     if note.summary:
         body = f"> {note.summary.strip()}\n\n{body}" if body else f"> {note.summary.strip()}"
     if note.related:
-        body += "\n\n" + "\n".join(f"- [[{item}]]" for item in note.related)
+        links = [item if item.startswith("[[") or item.startswith("((") else f"[[{item}]]"
+                 for item in note.related]
+        body += "\n\n" + "\n".join(f"- {item}" for item in links)
     return frontmatter + body + "\n"
 
 
@@ -108,7 +110,11 @@ async def organize(raw: Any, *, taxonomy, sink=None, query: str = "",
     if sink is not None and query:
         try:
             matches = await sink.search_related(query, MAX_RELATED)
-            related = tuple(str(item.get("title") or item.get("link") or "") for item in matches if item)
+            formatter = getattr(sink, "format_link", None)
+            related = tuple(
+                formatter(item) if formatter else str(item.get("title") or item.get("link") or "")
+                for item in matches if item
+            )
         except Exception:
             related = ()
     note = StructuredNote(note.title, note.markdown, note.path, note.tags, note.summary,

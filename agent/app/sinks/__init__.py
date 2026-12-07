@@ -2,9 +2,10 @@
 
 from .base import Note, NoteSink, NoteSinkError, Taxonomy
 from .markdown_vault import MarkdownVaultSink
+from .factory import PipelineSink, create_sink
 
 __all__ = ["JoplinSink", "MarkdownVaultSink", "MemosSink", "Note", "NoteSink", "NoteSinkError",
-           "SiYuanSink", "SiyuanSink", "Taxonomy"]
+           "SiYuanSink", "SiyuanSink", "Taxonomy", "PipelineSink", "create_sink"]
 
 
 def __getattr__(name):

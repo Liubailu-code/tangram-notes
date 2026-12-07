@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from .base import Note, NoteSinkError, Taxonomy
 
@@ -106,6 +106,11 @@ class MarkdownVaultSink:
                     db.close()
                 return row[0] if row else None
             return await asyncio.to_thread(find)
+
+    def format_link(self, item: Mapping[str, str] | str) -> str:
+        title = item.get("title", "") if isinstance(item, Mapping) else str(item)
+        title = re.sub(r"[\r\n\[\]]+", " ", title).strip() or "Untitled"
+        return f"[[{title}]]"
 
     async def upsert_note(self, note: Note, key: str | None = None) -> str:
         capture_id = key or note.capture_id

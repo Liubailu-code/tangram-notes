@@ -6,7 +6,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 
+from ..contracts import MAX_BODY, Capture, prepare
 from ..core.orchestrator import completed_documents
 
 ASSETS = Path(__file__).with_name("static")
@@ -46,6 +48,26 @@ def console_routes(scope, get_store):
         response.headers.update(PRIVATE_HEADERS)
         rows = await get_store(request).list_recent(limit, state)
         return {"items": [{key: row.get(key) for key in JOB_FIELDS} for row in rows]}
+
+    @router.post("/api/v1/admin/capture", status_code=202)
+    async def quick_capture(request: Request, response: Response):
+        """Submit a personal console capture without configuring an IM bot."""
+        require_personal(request, scope)
+        try:
+            body = await request.body()
+            if len(body) > MAX_BODY:
+                raise HTTPException(413, "capture body too large", headers=PRIVATE_HEADERS)
+            payload = Capture.model_validate_json(body)
+        except HTTPException:
+            raise
+        except (ValidationError, ValueError, TypeError):
+            raise HTTPException(422, "invalid capture payload", headers=PRIVATE_HEADERS) from None
+        row, duplicate = await get_store(request).submit(prepare(payload, gateway=False))
+        response.headers.update(PRIVATE_HEADERS)
+        result = {"id": str(row["id"]), "state": row["state"], "duplicate": duplicate}
+        if "batched" in row:
+            result["batched"] = row["batched"]
+        return result
 
     @router.get("/api/v1/admin/jobs/{job_id}")
     async def detail(job_id: UUID, request: Request, response: Response):

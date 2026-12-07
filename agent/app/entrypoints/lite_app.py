@@ -19,68 +19,15 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from ..contracts import Correction, capture_body, prepare, prepare_correction
 from ..core.orchestrator import apply_move, apply_regroup, completed_documents, process_capture
 from ..notifications import deliver_notice
-from ..processing import Model, ProcessingError, SiYuan
-from ..sinks import MarkdownVaultSink, Note, NoteSinkError
-from ..sinks.joplin import JoplinSink
-from ..sinks.memos import MemosSink
+from ..processing import ProcessingError
+from ..ai.client import OpenAICompatibleClient, model_config
+from ..sinks import create_sink
 from ..stores import AssetSpool, SQLiteJobStore
 from ..web import PRIVATE_HEADERS, console_routes, require_personal
 
 
 def _path(name: str, default: str) -> Path:
     return Path(os.getenv(name, default)).expanduser()
-
-
-async def _sink_operation(operation):
-    try:
-        return await operation
-    except NoteSinkError as error:
-        raise ProcessingError(str(error), retry=error.retry) from None
-
-
-class _SinkNotes:
-    def __init__(self, sink: MarkdownVaultSink | JoplinSink | MemosSink):
-        self.sink = sink
-
-    async def existing(self, job):
-        return await _sink_operation(self.sink.find_capture(str(job["id"])))
-
-    async def list_taxonomy(self):
-        return await self.sink.list_taxonomy()
-
-    async def search_related(self, query, k=2):
-        return await self.sink.search_related(query, k)
-
-    async def move_note(self, capture_id, _document, path):
-        try:
-            return await self.sink.reorganize(capture_id, path=path)
-        except NoteSinkError as error:
-            raise ProcessingError(str(error), retry=False) from error
-        except sqlite3.Error as error:
-            raise ProcessingError("move_index_unavailable") from error
-
-    async def health_check(self):
-        return await self.sink.health_check()
-
-    async def asset(self, image, _job):
-        digest = hashlib.sha256(image).hexdigest()
-        return await _sink_operation(self.sink.upload_asset(image, f"capture-{digest}.jpg"))
-
-    async def create(self, job, markdown):
-        note = Note(title=job.get("note_title") or f"Capture {job['created_at']:%Y-%m-%d %H%M}",
-                    markdown=markdown, capture_id=str(job["id"]),
-                    path=job.get("note_path") or "Inbox", tags=tuple(job.get("note_tags") or ()),
-                    metadata={"attachments": tuple(job.get("native_attachments", ()))})
-        return await _sink_operation(self.sink.upsert_note(note, str(job["id"])))
-
-
-class _MemosNotes(_SinkNotes):
-    async def asset(self, image, job):
-        digest = hashlib.sha256(image).hexdigest()
-        filename = f"capture-{UUID(str(job['id'])).hex}-{digest}.jpg"
-        name = await _sink_operation(self.sink.upload_asset(image, filename))
-        job.setdefault("native_attachments", []).append(name)
-        return None
 
 
 class _LiteRuntime:
@@ -109,21 +56,14 @@ class _LiteRuntime:
 
     async def worker(self):
         assert self.client is not None
-        sink_name = os.getenv("NOTE_SINK", "markdown_vault").lower()
-        if sink_name == "siyuan":
-            notes = SiYuan(self.client, os.getenv("SIYUAN_API_TOKEN", ""),
-                           os.getenv("SIYUAN_DEFAULT_NOTEBOOK_ID", ""))
-        elif sink_name in {"joplin", "memos"}:
-            try:
-                notes = (_SinkNotes(JoplinSink(self.client)) if sink_name == "joplin"
-                         else _MemosNotes(MemosSink(self.client)))
-            except ValueError:
-                self.notes_config_error = True
-                return
-        else:
-            notes = _SinkNotes(MarkdownVaultSink(_path("MARKDOWN_VAULT_PATH", "data/vault")))
+        try:
+            notes = create_sink(self.client)
+            llm = OpenAICompatibleClient(self.client, model_config("LLM"))
+            vlm = OpenAICompatibleClient(self.client, model_config("VLM"))
+        except ValueError:
+            self.notes_config_error = True
+            return
         self.notes = notes
-        llm, vlm = Model(self.client, "LLM"), Model(self.client, "VLM")
         media_enabled = os.getenv("MEDIA_ENABLED", "0") == "1"
         callback = os.getenv("ASTRBOT_CALLBACK_TOKEN", "")
         while True:
@@ -206,7 +146,10 @@ async def setup(request: Request, response: Response):
     require_personal(request, _scope)
     response.headers.update(PRIVATE_HEADERS)
     return {"configured": bool(_token("INTERNAL_API_TOKEN")),
-            "route": "lite", "sink": os.getenv("NOTE_SINK", "markdown_vault"), "check_target": "sink"}
+            "route": "lite", "sink": os.getenv("NOTE_SINK", "markdown_vault"), "check_target": "sink",
+            "vault_path": os.getenv("MARKDOWN_VAULT_PATH", "data/vault"),
+            "ai_enabled": bool(os.getenv("AI_BASE_URL") or os.getenv("LLM_BASE_URL")),
+            "callback_ready": bool(os.getenv("ASTRBOT_CALLBACK_TOKEN"))}
 
 
 @app.post("/setup/check")

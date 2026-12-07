@@ -64,6 +64,21 @@
         <button type="button" id="setup-tab" aria-pressed="false">连接检查</button>
       </nav>
       <section id="jobs" aria-labelledby="jobs-tab">
+        <section class="quick" aria-labelledby="quick-title">
+          <div class="quick-head">
+            <h2 id="quick-title">快速测试收录</h2>
+            <span class="secondary">不需要 IM 配置</span>
+          </div>
+          <form id="quick-capture" class="quick-form">
+            <label for="quick-text">文字或链接</label>
+            <textarea id="quick-text" rows="3" maxlength="20000" placeholder="粘贴一段文字、链接，或添加截图"></textarea>
+            <div class="quick-actions">
+              <input id="quick-image" type="file" accept="image/jpeg,image/png,image/webp">
+              <button type="submit" class="primary">提交测试</button>
+            </div>
+          </form>
+          <p id="quick-result" class="notice" role="status" hidden></p>
+        </section>
         <div class="tools">
           <div id="count" class="secondary" role="status"></div>
           <div class="controls">
@@ -91,6 +106,9 @@
         <dl class="fields">
           <dt>部署路线</dt><dd id="setup-route"></dd>
           <dt>笔记后端</dt><dd id="sink"></dd>
+          <dt>笔记目录</dt><dd id="vault-path"></dd>
+          <dt>AI 整理</dt><dd id="ai-status"></dd>
+          <dt>IM 回调</dt><dd id="callback-status"></dd>
           <dt>检查目标</dt><dd id="target"></dd>
         </dl>
         <button id="check" type="button" class="primary">检查连接</button>

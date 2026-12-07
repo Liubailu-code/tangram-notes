@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol, Sequence
+from typing import Any, Mapping, Protocol, Sequence
 
 
 @dataclass(frozen=True)
@@ -37,9 +37,13 @@ class NoteSink(Protocol):
 
     async def upload_asset(self, data: bytes, name: str) -> str: ...
 
+    async def find_capture(self, capture_id: str) -> str | None: ...
+
     async def search_related(self, query: str, k: int = 3) -> Sequence[dict[str, str]]: ...
 
     async def upsert_note(self, note: Note, key: str | None = None) -> str: ...
 
     async def reorganize(self, key: str, *, path: str | None = None,
                          merge_into: str | None = None) -> str: ...
+
+    def format_link(self, item: Mapping[str, str] | str) -> str: ...
