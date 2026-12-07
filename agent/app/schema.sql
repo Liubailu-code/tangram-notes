@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS capture_notes (
     state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','succeeded','failed')),
     UNIQUE(batch_id, note_key)
 );
+ALTER TABLE capture_notes ADD COLUMN IF NOT EXISTS image_indexes jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE capture_notes ADD COLUMN IF NOT EXISTS path text;
+ALTER TABLE capture_notes ADD COLUMN IF NOT EXISTS tags jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE capture_notes ADD COLUMN IF NOT EXISTS warning text;
 
 CREATE TABLE IF NOT EXISTS capture_assets (
     digest text PRIMARY KEY,

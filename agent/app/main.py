@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Request
 
 from . import store
 from .contracts import capture_body, prepare
+from .core.orchestrator import completed_documents
 
 
 def secret(name, optional=False):
@@ -110,7 +111,11 @@ async def status(job_id: UUID, request: Request):
     )
     if not row:
         raise HTTPException(404, "job not found")
-    return dict(row)
+    result = dict(row)
+    groups = await store.list_notes(app.state.pool, job_id)
+    if len(groups) > 1:
+        result["documents"] = completed_documents(groups)
+    return result
 
 
 @app.post("/api/v1/jobs/{job_id}/command", status_code=202)
@@ -124,6 +129,8 @@ async def command(job_id: UUID, request: Request):
         raise HTTPException(422, "invalid command payload") from None
     if command_name not in {"split", "merge", "move"}:
         raise HTTPException(422, "unsupported command")
+    if command_name != "move":
+        raise HTTPException(501, "manual split and merge are not available")
     if command_name == "move" and (not path or len(path) > 256 or ".." in path):
         raise HTTPException(422, "invalid destination path")
     owner = await app.state.pool.fetchval("SELECT (reply_to <> '') FROM capture_jobs WHERE id=$1", job_id)

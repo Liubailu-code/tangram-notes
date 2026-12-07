@@ -15,8 +15,9 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 
 from ..contracts import capture_body, prepare
+from ..core.orchestrator import completed_documents, process_capture
 from ..notifications import deliver_notice
-from ..processing import Model, ProcessingError, SiYuan, process
+from ..processing import Model, ProcessingError, SiYuan
 from ..sinks import MarkdownVaultSink, Note
 from ..stores import AssetSpool, SQLiteJobStore
 
@@ -103,7 +104,6 @@ class _LiteRuntime:
                 continue
             resolved = dict(job)
             resolved["images"] = [self.store.spool.get(digest) for digest in job.get("images", [])]
-            resolved["images"] = [image for image in resolved["images"] if image is not None]
             resolved["pool"] = None
             try:
                 async with asyncio.timeout(1740):
@@ -115,7 +115,8 @@ class _LiteRuntime:
                         document = resolved.get("document_id")
                         warning = ",".join(filter(None, [resolved.get("warning"), "correction_reprocess_required"]))
                     else:
-                        document, warning = await process(resolved, self.client, notes, llm, vlm, media_enabled)
+                        document, warning = await process_capture(
+                            resolved, self.client, notes, llm, vlm, media_enabled, self.store)
             except ProcessingError as error:
                 await self.store.finish(job, error=str(error), retry=error.retry)
             except Exception:
@@ -204,9 +205,13 @@ async def status(job_id: UUID, request: Request):
     row = await runtime.store.get(str(job_id))
     if not row or bool(row.get("reply_to")) != gateway:
         raise HTTPException(404, "job not found")
-    return {key: row.get(key) for key in ("id", "state", "attempts", "document_id", "document_title",
-                                         "document_path", "document_tags", "group_count", "group_reason",
-                                         "warning", "error")}
+    result = {key: row.get(key) for key in ("id", "state", "attempts", "document_id", "document_title",
+                                           "document_path", "document_tags", "group_count", "group_reason",
+                                           "warning", "error")}
+    groups = await runtime.store.list_notes(job_id)
+    if len(groups) > 1:
+        result["documents"] = completed_documents(groups)
+    return result
 
 
 @app.post("/api/v1/jobs/{job_id}/command", status_code=202)
@@ -220,6 +225,8 @@ async def command(job_id: UUID, request: Request):
         raise HTTPException(422, "invalid command payload") from None
     if command_name not in {"split", "merge", "move"}:
         raise HTTPException(422, "unsupported command")
+    if command_name != "move":
+        raise HTTPException(501, "manual split and merge are not available")
     if command_name == "move" and (not path or len(path) > 256 or ".." in path):
         raise HTTPException(422, "invalid destination path")
     row = await runtime.store.get(str(job_id))

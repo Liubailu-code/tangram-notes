@@ -4,7 +4,7 @@ import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import asyncpg
 from redis.asyncio import Redis
@@ -136,7 +136,7 @@ async def command(pool, job_id, command_name, path=None):
         """UPDATE capture_jobs SET control_command=$2, control_path=$3,
                   control_requested_at=now(), state=CASE WHEN state='succeeded' THEN 'queued' ELSE state END,
                   available_at=now()
-           WHERE id=$1 AND state='succeeded' AND document_id IS NOT NULL
+           WHERE id=$1 AND state='succeeded' AND document_id IS NOT NULL AND group_count=1
            RETURNING id, state, reply_to""", job_id, command_name, path,
     )
     return row
@@ -169,8 +169,8 @@ async def claim(pool):
         except (TypeError, json.JSONDecodeError):
             refs = []
         legacy_images = hydrated.get("images")
-        hydrated["images"] = [image for ref in refs if (image := ASSET_SPOOL.get(ref)) is not None]
-        if not hydrated["images"] and legacy_images:
+        hydrated["images"] = [ASSET_SPOOL.get(ref) for ref in refs]
+        if not refs and legacy_images:
             # Rows created before the spool migration can still be read while
             # they drain; new rows never write this legacy column.
             hydrated["images"] = list(legacy_images)
@@ -190,6 +190,39 @@ async def finish(pool, job, *, document=None, warning=None, error=None, retry=Tr
         "succeeded" if error is None else "queued" if retry and job["attempts"] < 3 else "failed",
         document, title, path, json.dumps(list(tags or ())), group_count, group_reason, warning, error,
     )
+
+
+async def list_notes(pool, batch_id):
+    return await pool.fetch("SELECT * FROM capture_notes WHERE batch_id=$1 ORDER BY note_key", batch_id)
+
+
+async def _lock_batch_lease(connection, job):
+    return await connection.fetchval("""SELECT 1 FROM capture_jobs
+        WHERE id=$1 AND lease_id=$2 AND lease_until>clock_timestamp() FOR UPDATE""",
+                                     job["id"], job["lease_id"])
+
+
+async def save_plan(pool, job, groups):
+    async with pool.acquire() as connection, connection.transaction():
+        if not await _lock_batch_lease(connection, job):
+            return False
+        await connection.executemany("""INSERT INTO capture_notes (batch_id,id,note_key,image_indexes)
+            VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT(batch_id,note_key) DO NOTHING""",
+                                     [(job["id"], note_id, str(i), json.dumps(indexes))
+                                      for i, (note_id, indexes) in enumerate(groups)])
+        return True
+
+
+async def save_note(pool, job, note_id, *, title, path, tags, warning, document=None):
+    async with pool.acquire() as connection, connection.transaction():
+        if not await _lock_batch_lease(connection, job):
+            return False
+        result = await connection.execute("""UPDATE capture_notes
+            SET title=$3,path=$4,tags=$5::jsonb,warning=$6,document_id=$7,state=$8
+            WHERE batch_id=$1 AND id=$2 AND state='pending'""",
+                                          job["id"], UUID(str(note_id)), title, path, json.dumps(list(tags)),
+                                          warning, document, "succeeded" if document else "pending")
+        return result == "UPDATE 1"
 
 
 async def claim_notice(pool):

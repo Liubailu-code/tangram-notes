@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS capture_notes (
     note_key TEXT NOT NULL,
     document_id TEXT,
     title TEXT,
+    image_indexes TEXT NOT NULL DEFAULT '[]',
+    path TEXT,
+    tags TEXT NOT NULL DEFAULT '[]',
+    warning TEXT,
     state TEXT NOT NULL DEFAULT 'pending',
     UNIQUE(batch_id, note_key)
 );
@@ -101,6 +105,11 @@ class SQLiteJobStore:
             for name, statement in migrations.items():
                 if name not in columns:
                     self._connection.execute(statement)
+            note_columns = {row[1] for row in self._connection.execute("PRAGMA table_info(capture_notes)")}
+            for name, definition in (("image_indexes", "TEXT NOT NULL DEFAULT '[]'"), ("path", "TEXT"),
+                                     ("tags", "TEXT NOT NULL DEFAULT '[]'"), ("warning", "TEXT")):
+                if name not in note_columns:
+                    self._connection.execute(f"ALTER TABLE capture_notes ADD COLUMN {name} {definition}")
             self._connection.execute("UPDATE capture_batches SET state='queued' WHERE state IS NULL")
             self._connection.execute("UPDATE capture_batches SET attempts=0 WHERE attempts IS NULL")
             self._connection.execute("""CREATE INDEX IF NOT EXISTS capture_image_window_idx
@@ -224,6 +233,49 @@ class SQLiteJobStore:
         async with self._lock:
             return await asyncio.to_thread(self._claim_sync)
 
+    def _list_notes_sync(self, batch_id):
+        return [dict(row) for row in self._open().execute(
+            "SELECT * FROM capture_notes WHERE batch_id=? ORDER BY note_key", (str(batch_id),))]
+
+    async def list_notes(self, batch_id):
+        async with self._lock:
+            return await asyncio.to_thread(self._list_notes_sync, batch_id)
+
+    def _save_plan_sync(self, job, groups):
+        conn = self._open()
+        # Hold the write lock while checking the lease and saving the entire plan.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            active = conn.execute("SELECT 1 FROM capture_batches WHERE id=? AND lease_id=? AND lease_until>?",
+                                  (job["id"], job["lease_id"], time.time())).fetchone()
+            if active:
+                conn.executemany("""INSERT INTO capture_notes (batch_id,id,note_key,image_indexes)
+                    VALUES (?,?,?,?) ON CONFLICT(batch_id,note_key) DO NOTHING""",
+                                 [(job["id"], str(note_id), str(i), json.dumps(indexes))
+                                  for i, (note_id, indexes) in enumerate(groups)])
+            conn.execute("COMMIT")
+            return bool(active)
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    async def save_plan(self, job, groups):
+        async with self._lock:
+            return await asyncio.to_thread(self._save_plan_sync, job, groups)
+
+    def _save_note_sync(self, job, note_id, title, path, tags, warning, document):
+        result = self._open().execute("""UPDATE capture_notes
+            SET title=?,path=?,tags=?,warning=?,document_id=?,state=?
+            WHERE batch_id=? AND id=? AND state='pending' AND EXISTS (
+                SELECT 1 FROM capture_batches WHERE id=? AND lease_id=? AND lease_until>?)""",
+            (title, path, json.dumps(list(tags)), warning, document, "succeeded" if document else "pending",
+             job["id"], str(note_id), job["id"], job["lease_id"], time.time()))
+        return result.rowcount == 1
+
+    async def save_note(self, job, note_id, *, title, path, tags, warning, document=None):
+        async with self._lock:
+            return await asyncio.to_thread(self._save_note_sync, job, note_id, title, path, tags, warning, document)
+
     def _finish_sync(self, job: dict[str, Any], document: str | None,
                      warning: str | None, error: str | None, retry: bool,
                      title: str | None, path: str | None, tags: Sequence[str] | None,
@@ -303,7 +355,7 @@ class SQLiteJobStore:
         conn = self._open()
         row = conn.execute("""UPDATE capture_batches SET control_command=?,control_path=?,
             control_requested_at=?,state=CASE WHEN state='succeeded' THEN 'queued' ELSE state END,
-            available_at=? WHERE id=? AND state='succeeded' AND document_id IS NOT NULL""",
+            available_at=? WHERE id=? AND state='succeeded' AND document_id IS NOT NULL AND group_count=1""",
                            (command_name, path, time.time(), time.time(), str(job_id)))
         if not row.rowcount:
             return None

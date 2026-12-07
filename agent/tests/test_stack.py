@@ -277,6 +277,27 @@ class SQLiteBatchTests(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(os.getenv("TEST_POSTGRES") == "1", "requires isolated test PostgreSQL")
 class PostgresTests(unittest.IsolatedAsyncioTestCase):
+    async def test_archive_plan_survives_lease_replacement(self):
+        async with await store.connect() as pool:
+            await store.initialize(pool)
+            capture = prepare(Capture(text=str(uuid4())), gateway=False)
+            row, _ = await store.submit(pool, capture)
+            job = await store.claim(pool)
+            self.assertEqual(job["id"], row["id"])
+            note = uuid4()
+            try:
+                self.assertTrue(await store.save_plan(pool, job, [(note, [0])]))
+                await pool.execute("UPDATE capture_jobs SET lease_until=now() WHERE id=$1", job["id"])
+                current = await store.claim(pool)
+                self.assertEqual(current["id"], job["id"])
+                fields = {"title": "Fixture", "path": "Inbox", "tags": (), "warning": None, "document": "fixture"}
+                self.assertFalse(await store.save_note(pool, job, note, **fields))
+                self.assertTrue(await store.save_note(pool, current, note, **fields))
+                records = await store.list_notes(pool, job["id"])
+                self.assertEqual([(item["id"], item["state"]) for item in records], [(note, "succeeded")])
+            finally:
+                await pool.execute("DELETE FROM capture_jobs WHERE id=$1", job["id"])
+
     async def test_batch_concurrent_caption_receipts(self):
         session = f"qq:FriendMessage:{uuid4()}"
         async with await store.connect() as pool:

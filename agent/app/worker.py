@@ -6,9 +6,11 @@ import httpx
 from redis.exceptions import RedisError
 
 from . import store
+from .core.orchestrator import process_capture
 from .main import secret
 from .notifications import deliver_notice
-from .processing import ID_PATTERN, Model, ProcessingError, SiYuan, process
+from .processing import ID_PATTERN, Model, ProcessingError, SiYuan
+from .stores.postgres_store import PostgresJobStore
 
 LOG = logging.getLogger(__name__)
 
@@ -33,6 +35,7 @@ async def main():
     ) as client:
         notes = SiYuan(client, token, notebook)
         llm, vlm = Model(client, "LLM"), Model(client, "VLM")
+        batches = PostgresJobStore(pool)
         while True:
             await notify(pool, client, callback)
             store.ASSET_SPOOL.cleanup()
@@ -55,7 +58,7 @@ async def main():
                         doc = payload.get("document_id")
                         warning = ",".join(filter(None, [payload.get("warning"), "correction_reprocess_required"]))
                     else:
-                        doc, warning = await process(payload, client, notes, llm, vlm, enabled)
+                        doc, warning = await process_capture(payload, client, notes, llm, vlm, enabled, batches)
             except ProcessingError as err:
                 LOG.warning("Job %s attempt %s: %s", job["id"], job["attempts"], err)
                 await store.finish(pool, job, error=str(err), retry=err.retry)

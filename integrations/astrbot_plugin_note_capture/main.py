@@ -155,11 +155,14 @@ class NoteCapture(Star):
         if control:
             event.should_call_llm(False)
             event.stop_event()
+            command_name = control[1].lower()
+            if command_name in {"split", "merge"}:
+                yield event.plain_result("暂不支持手动拆分或合并，请在笔记库直接编辑。")
+                return
             job_id = self.last_jobs.get(origin)
             if not job_id:
                 yield event.plain_result("当前会话还没有可操作的收录任务。")
                 return
-            command_name = control[1].lower()
             path = text[control.end():].strip() or None
             if command_name == "move" and (not path or ".." in path or len(path) > 256):
                 yield event.plain_result("目录格式无效，请使用 /move 目录名。")
@@ -172,17 +175,24 @@ class NoteCapture(Star):
                                 headers={"X-Internal-Token": self.gateway}) as response:
                             response.raise_for_status()
                             status = await response.json()
-                        yield event.plain_result(
-                            f"状态：{status.get('state', 'unknown')}\n"
-                            f"标题：{status.get('document_title') or '处理中'}\n"
-                            f"路径：/{status.get('document_path') or 'Inbox'}")
+                        message = f"状态：{status.get('state', 'unknown')}"
+                        if "documents" in status:
+                            for note in status["documents"]:
+                                message += f"\n《{note['title'] or '未命名笔记'}》 /{note['path'] or 'Inbox'}"
+                        else:
+                            message += (f"\n标题：{status.get('document_title') or '未归档'}"
+                                        f"\n路径：/{status.get('document_path') or 'Inbox'}")
+                        yield event.plain_result(message)
                     else:
                         async with self.session.post(
                                 f"http://agent-api:8000/api/v1/jobs/{job_id}/command",
                                 headers={"X-Internal-Token": self.gateway},
                                 json={"command": command_name, "path": path}) as response:
+                            if response.status == 409:
+                                yield event.plain_result("只能移动已归档的单篇笔记；多篇请在笔记库分别移动。")
+                                return
                             response.raise_for_status()
-                        yield event.plain_result("已记录修正指令，后台将重新整理当前笔记。")
+                        yield event.plain_result("已提交移动请求。")
             except (ClientError, TimeoutError, ValueError):
                 yield event.plain_result("修正指令暂未提交成功，请稍后重试。")
             return
