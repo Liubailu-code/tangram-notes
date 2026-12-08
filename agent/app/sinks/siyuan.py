@@ -33,8 +33,9 @@ class SiyuanSink:
         self.notebook = notebook if notebook is not None else os.getenv("SIYUAN_DEFAULT_NOTEBOOK_ID", "")
         self.base_url = (base_url or os.getenv("SIYUAN_BASE_URL") or "http://siyuan:6806").rstrip("/")
         parts = urlsplit(self.base_url)
-        if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username
-                or parts.password or parts.query or parts.fragment):
+        if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None
+                or parts.password is not None or parts.query or parts.fragment or parts.port == 0
+                or "\\" in self.base_url or any(ord(char) <= 32 for char in self.base_url)):
             raise ValueError("SIYUAN_BASE_URL must be an absolute HTTP URL")
         if parts.scheme == "http" and parts.hostname.lower() not in _LOCAL_HTTP_HOSTS:
             raise ValueError("SIYUAN_BASE_URL must use HTTPS outside the local network")

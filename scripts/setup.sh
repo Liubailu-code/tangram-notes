@@ -14,12 +14,15 @@ if [[ "$route" != "lite" && "$route" != "full" ]]; then
   exit 2
 fi
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
+umask 077
 template=".env.${route}.example"
 [[ -f "$template" ]] || { echo "missing $template" >&2; exit 1; }
+fresh=0
 if [[ ! -f .env ]]; then
   cp "$template" .env
+  fresh=1
 fi
 
 python_bin="${PYTHON:-python3}"
@@ -31,7 +34,7 @@ fi
 
 set_env() {
   local key="$1" value="$2" escaped
-  escaped=$(printf '%s' "$value" | sed 's/[&\\]/\\&/g')
+  escaped=$(printf '%s' "$value" | sed 's/[&#\\]/\\&/g')
   if grep -qE "^${key}=" .env; then
     sed -i.bak -E "s#^${key}=.*#${key}=${escaped}#" .env
     rm -f .env.bak
@@ -40,31 +43,88 @@ set_env() {
   fi
 }
 
+env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
+ensure_secret() {
+  local current
+  current=$(env_value "$1")
+  if [[ -z "$current" || "$current" == CHANGE_ME ]]; then
+    set_env "$1" "$(secret)"
+  fi
+}
+
+prepare_full_dirs() {
+  mkdir -p data/postgres data/redis data/astrbot
+  for path in data/siyuan/workspace data/napcat/qq data/napcat/config; do
+    mkdir -p -- "$path"
+    [[ "$(uname -s)" == Linux ]] || continue
+    physical=$(cd "$path" && pwd -P)
+    if [[ "$physical" != "$root/$path" ]]; then
+      printf 'Refusing to change ownership through a link: %s\n' "$path" >&2
+      return 1
+    fi
+    [[ "$(stat -c '%u:%g' -- "$path")" == "$owner" ]] && continue
+    if [[ "$(id -u)" == 0 ]]; then
+      chown -h -- "$owner" "$physical"
+    elif ! command -v sudo >/dev/null 2>&1 || ! sudo -n chown -h -- "$owner" "$physical"; then
+      printf 'Set the directory owner, then rerun setup: sudo chown %q %q\n' "$owner" "$path" >&2
+      return 1
+    fi
+  done
+}
+
 if [[ "$route" == lite ]]; then
-  set_env INTERNAL_API_TOKEN "$(secret)"
-  set_env GATEWAY_API_TOKEN "$(secret)"
-  set_env ASTRBOT_CALLBACK_TOKEN "$(secret)"
+  for key in INTERNAL_API_TOKEN GATEWAY_API_TOKEN ASTRBOT_CALLBACK_TOKEN; do
+    ensure_secret "$key"
+  done
   if [[ -t 0 ]]; then
-    printf 'Markdown vault directory (./data/vault): '
+    printf 'Markdown vault directory (blank keeps the current path or ./data/vault): '
     read -r vault_path
-    set_env MARKDOWN_VAULT_HOST_PATH "${vault_path:-./data/vault}"
-    printf 'AI base URL (blank disables AI): '
+    if [[ -n "$vault_path" ]]; then
+      set_env MARKDOWN_VAULT_HOST_PATH "$vault_path"
+    fi
+    printf 'AI base URL (blank keeps the current setting): '
     read -r ai_url
     if [[ -n "$ai_url" ]]; then
-      printf 'AI API key: '; read -r ai_key
+      printf 'AI API key: '; read -rs ai_key; printf '\n'
       printf 'AI model: '; read -r ai_model
       set_env AI_BASE_URL "$ai_url"
       set_env AI_API_KEY "$ai_key"
       set_env AI_MODEL "$ai_model"
     fi
   fi
-  mkdir -p "$(grep '^MARKDOWN_VAULT_HOST_PATH=' .env | cut -d= -f2-)" data/agent-lite
-  compose=(docker compose -f deploy/compose.lite.yml)
+  if [[ "$fresh" == 1 && "$(uname -s)" == Linux && "$(id -u)" != 0 ]]; then
+    set_env NOTE_AGENT_UID "$(id -u)"
+    set_env NOTE_AGENT_GID "$(id -g)"
+  fi
+  vault_path=$(env_value MARKDOWN_VAULT_HOST_PATH)
+  mkdir -p -- "${vault_path:-./data/vault}" data/agent-lite
+  compose=(docker compose)
 else
-  for key in SIYUAN_ACCESS_AUTH_CODE SIYUAN_API_TOKEN POSTGRES_PASSWORD REDIS_PASSWORD INTERNAL_API_TOKEN GATEWAY_API_TOKEN ASTRBOT_CALLBACK_TOKEN; do
-    set_env "$key" "$(secret)"
+  for key in SIYUAN_ACCESS_AUTH_CODE POSTGRES_PASSWORD REDIS_PASSWORD INTERNAL_API_TOKEN GATEWAY_API_TOKEN ASTRBOT_CALLBACK_TOKEN; do
+    ensure_secret "$key"
   done
-  mkdir -p data/postgres data/redis data/siyuan/workspace data/agent-spool
+  placeholders="^[[:space:]]*[[:alnum:]_]+[[:space:]]*=[[:space:]]*(\"CHANGE_ME\"|'CHANGE_ME'|CHANGE_ME)[[:space:]]*(#.*)?$"
+  if grep -qiE "$placeholders" .env; then
+    echo 'Replace remaining CHANGE_ME placeholders in .env before starting Full.' >&2
+    exit 1
+  fi
+  if [[ "$fresh" == 1 && "$(uname -s)" == Linux ]]; then
+    if [[ "$(id -u)" != 0 ]]; then
+      set_env PUID "$(id -u)"
+      set_env PGID "$(id -g)"
+    elif [[ -n "${SUDO_UID:-}" && -n "${SUDO_GID:-}" ]]; then
+      set_env PUID "$SUDO_UID"
+      set_env PGID "$SUDO_GID"
+    fi
+  fi
+  uid=$(env_value PUID)
+  gid=$(env_value PGID)
+  owner="${uid:-1000}:${gid:-1000}"
+  if [[ ! "$owner" =~ ^[0-9]+:[0-9]+$ ]]; then
+    echo 'PUID and PGID must be numeric IDs.' >&2
+    exit 1
+  fi
+  prepare_full_dirs
   compose=(docker compose -f deploy/compose.full.yml)
 fi
 

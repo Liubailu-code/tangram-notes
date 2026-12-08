@@ -32,9 +32,37 @@ def png():
 
 
 class ComposeTests(unittest.TestCase):
+    def test_lite_entrypoints_share_the_same_services_and_data_paths(self):
+        lite = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+        self.assertEqual(lite["name"], "note-agent-lite")
+        self.assertEqual(set(lite["services"]), {"note-agent", "astrbot"})
+        self.assertEqual(lite["services"]["astrbot"]["profiles"], ["im"])
+        agent = lite["services"]["note-agent"]
+        self.assertTrue(agent["image"].startswith("${NOTE_AGENT_IMAGE:-ghcr.io/"))
+        self.assertNotIn("build", agent)
+        self.assertIn("./data/agent-lite:/data", agent["volumes"])
+        self.assertIn("${MARKDOWN_VAULT_HOST_PATH:-./data/vault}:/notes", agent["volumes"])
+        self.assertEqual(agent["ports"], ["127.0.0.1:8000:8000"])
+
+        for route, target, name in (("lite", "docker-compose.yml", "note-agent-lite"),
+                                    ("full", "docker-compose.full.yml", "note-agent-stack")):
+            entry = ROOT / "deploy" / f"compose.{route}.yml"
+            alias = yaml.safe_load(entry.read_text(encoding="utf-8"))
+            self.assertEqual(alias["name"], name)
+            self.assertEqual([(entry.parent / path).resolve() for path in alias["include"]],
+                             [(ROOT / target).resolve()])
+
+        development = yaml.safe_load((ROOT / "compose.dev.yml").read_text(encoding="utf-8"))
+        self.assertEqual(development["services"]["note-agent"]["build"],
+                         {"context": "./agent", "target": "base"})
+
     def test_network_members_and_published_ports(self):
-        compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+        compose = yaml.safe_load((ROOT / "docker-compose.full.yml").read_text(encoding="utf-8"))
         services = compose["services"]
+        self.assertNotIn("siyuan", services["agent-worker"]["depends_on"])
+        self.assertEqual(services["agent-worker"]["environment"]["MARKDOWN_VAULT_PATH"], "/notes")
+        self.assertIn("full_vault:/notes", services["agent-worker"]["volumes"])
+        self.assertNotIn("full_vault:/notes", services["agent-api"]["volumes"])
         networks = {name: set(item["networks"]) for name, item in services.items()}
         ports = {name: item["ports"] for name, item in services.items() if "ports" in item}
         self.assertEqual(ports, {

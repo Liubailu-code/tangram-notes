@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+- SQLite 与 PostgreSQL 在启动时应用版本化迁移；素材回收会保留待处理及仍可拆合的任务引用。
+- 根目录的 `docker compose up -d` 默认启动 Lite。已有 Full 部署使用 `docker compose -f deploy/compose.full.yml`，数据路径和项目名不变。
+
 ### Added
 - 完善开源仓库文档体系：重写 [README.md](README.md)（补充项目初衷、架构图、快速开始、API 与使用指南），新增 [LICENSE](LICENSE)（MIT）、[SECURITY.md](SECURITY.md)、[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) 与本变更记录，并扩充 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

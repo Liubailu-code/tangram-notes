@@ -13,68 +13,9 @@ from uuid import uuid4
 
 from ..core.aggregator import append_text, available_at, fits_batch
 from ..core.models import PreparedCapture
-from ..core.revisions import note_key, output_revision
-from .base import AssetSpool, InMemoryWakeupBus
-
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS capture_batches (
-    id TEXT PRIMARY KEY,
-    digest TEXT NOT NULL UNIQUE,
-    original_text TEXT NOT NULL DEFAULT '',
-    video_url TEXT NOT NULL DEFAULT '',
-    reply_to TEXT NOT NULL DEFAULT '',
-    image_refs TEXT NOT NULL DEFAULT '[]',
-    audio_ref TEXT,
-    state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','succeeded','failed')),
-    attempts INTEGER NOT NULL DEFAULT 0,
-    available_at REAL NOT NULL,
-    lease_until REAL,
-    lease_id TEXT,
-    document_id TEXT,
-    document_title TEXT,
-    document_path TEXT,
-    document_tags TEXT NOT NULL DEFAULT '[]',
-    group_count INTEGER NOT NULL DEFAULT 1,
-    group_reason TEXT,
-    control_command TEXT,
-    control_path TEXT,
-    control_requested_at REAL,
-    control_note INTEGER,
-    control_error TEXT,
-    active_revision TEXT NOT NULL DEFAULT '',
-    control_revision TEXT,
-    warning TEXT,
-    error TEXT,
-    notify_attempts INTEGER NOT NULL DEFAULT 0,
-    notify_after REAL,
-    notified_at REAL,
-    image_batch INTEGER NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS capture_work_idx ON capture_batches (available_at, created_at)
-    WHERE state IN ('queued', 'running');
-CREATE INDEX IF NOT EXISTS capture_notify_idx ON capture_batches (notify_after)
-    WHERE notify_after IS NOT NULL AND notified_at IS NULL;
-CREATE TABLE IF NOT EXISTS capture_receipts (
-    digest TEXT PRIMARY KEY,
-    batch_id TEXT NOT NULL REFERENCES capture_batches(id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS capture_notes (
-    id TEXT PRIMARY KEY,
-    batch_id TEXT NOT NULL REFERENCES capture_batches(id) ON DELETE CASCADE,
-    note_key TEXT NOT NULL,
-    document_id TEXT,
-    title TEXT,
-    image_indexes TEXT NOT NULL DEFAULT '[]',
-    path TEXT,
-    tags TEXT NOT NULL DEFAULT '[]',
-    warning TEXT,
-    revision TEXT NOT NULL DEFAULT '',
-    state TEXT NOT NULL DEFAULT 'pending',
-    UNIQUE(batch_id, note_key)
-);
-"""
+from ..core.revisions import REGROUP_WINDOW_SECONDS, note_key, output_revision
+from .base import AssetSpool, InMemoryWakeupBus, run_asset_sweep
+from .migrations import migrate_sqlite
 
 
 class SQLiteJobStore:
@@ -92,43 +33,16 @@ class SQLiteJobStore:
 
     def _open(self) -> sqlite3.Connection:
         if self._connection is None:
-            self._connection = sqlite3.connect(self.path, check_same_thread=False,
-                                               isolation_level=None)
-            self._connection.row_factory = sqlite3.Row
-            self._connection.execute("PRAGMA journal_mode=WAL")
-            self._connection.execute("PRAGMA foreign_keys=ON")
-            self._connection.executescript(SCHEMA)
-            columns = {row[1] for row in self._connection.execute("PRAGMA table_info(capture_batches)")}
-            migrations = {
-                "document_title": "ALTER TABLE capture_batches ADD COLUMN document_title TEXT",
-                "document_path": "ALTER TABLE capture_batches ADD COLUMN document_path TEXT",
-                "document_tags": "ALTER TABLE capture_batches ADD COLUMN document_tags TEXT NOT NULL DEFAULT '[]'",
-                "group_count": "ALTER TABLE capture_batches ADD COLUMN group_count INTEGER NOT NULL DEFAULT 1",
-                "group_reason": "ALTER TABLE capture_batches ADD COLUMN group_reason TEXT",
-                "control_command": "ALTER TABLE capture_batches ADD COLUMN control_command TEXT",
-                "control_path": "ALTER TABLE capture_batches ADD COLUMN control_path TEXT",
-                "control_requested_at": "ALTER TABLE capture_batches ADD COLUMN control_requested_at REAL",
-                "control_note": "ALTER TABLE capture_batches ADD COLUMN control_note INTEGER",
-                "control_error": "ALTER TABLE capture_batches ADD COLUMN control_error TEXT",
-                "active_revision": "ALTER TABLE capture_batches ADD COLUMN active_revision TEXT NOT NULL DEFAULT ''",
-                "control_revision": "ALTER TABLE capture_batches ADD COLUMN control_revision TEXT",
-                "audio_ref": "ALTER TABLE capture_batches ADD COLUMN audio_ref TEXT",
-                "image_batch": "ALTER TABLE capture_batches ADD COLUMN image_batch INTEGER NOT NULL DEFAULT 0",
-            }
-            for name, statement in migrations.items():
-                if name not in columns:
-                    self._connection.execute(statement)
-            note_columns = {row[1] for row in self._connection.execute("PRAGMA table_info(capture_notes)")}
-            for name, definition in (("image_indexes", "TEXT NOT NULL DEFAULT '[]'"), ("path", "TEXT"),
-                                     ("tags", "TEXT NOT NULL DEFAULT '[]'"), ("warning", "TEXT"),
-                                     ("revision", "TEXT NOT NULL DEFAULT ''")):
-                if name not in note_columns:
-                    self._connection.execute(f"ALTER TABLE capture_notes ADD COLUMN {name} {definition}")
-            self._connection.execute("UPDATE capture_batches SET state='queued' WHERE state IS NULL")
-            self._connection.execute("UPDATE capture_batches SET attempts=0 WHERE attempts IS NULL")
-            self._connection.execute("""CREATE INDEX IF NOT EXISTS capture_image_window_idx
-                ON capture_batches (reply_to, created_at DESC)
-                WHERE image_batch=1 AND state='queued' AND attempts=0""")
+            connection = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+            try:
+                connection.row_factory = sqlite3.Row
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.execute("PRAGMA foreign_keys=ON")
+                migrate_sqlite(connection)
+            except BaseException:
+                connection.close()
+                raise
+            self._connection = connection
         return self._connection
 
     async def initialize(self) -> None:
@@ -160,8 +74,14 @@ class SQLiteJobStore:
         if row:
             return dict(row), True
 
-        refs = [self.spool.put(image).digest for image in images]
-        audio_ref = self.spool.put(audio).digest if audio is not None else None
+        assets = [self.spool.put(image) for image in images]
+        refs = [asset.digest for asset in assets]
+        audio_ref = None
+        if audio is not None:
+            asset = self.spool.put(audio)
+            audio_ref = asset.digest
+            assets.append(asset)
+        self._register_assets(conn, assets)
         now = time.time()
         image_batch = bool(reply_to and not url and refs)
         if reply_to and not url and audio is None:
@@ -199,6 +119,40 @@ class SQLiteJobStore:
         if not result[1]:
             await self.wakeup.wake()
         return result
+
+    @staticmethod
+    def _register_assets(conn, assets):
+        conn.executemany("""INSERT INTO capture_assets (digest, spool_path, size_bytes) VALUES (?, ?, ?)
+            ON CONFLICT(digest) DO UPDATE SET spool_path=excluded.spool_path, size_bytes=excluded.size_bytes""",
+                         ((asset.digest, str(asset.path), asset.size) for asset in assets))
+
+    def _sweep_assets_sync(self):
+        conn = self._open()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            now = time.time()
+            protected = set()
+            for row in conn.execute("""SELECT image_refs, audio_ref FROM capture_batches
+                WHERE state IN ('queued', 'running') OR
+                      (state='succeeded' AND created_at>? AND video_url='' AND json_array_length(image_refs)>=2)
+                """, (now - REGROUP_WINDOW_SECONDS,)):
+                protected.update(json.loads(row["image_refs"]))
+                if row["audio_ref"]:
+                    protected.add(row["audio_ref"])
+            catalog = {row["digest"]: (row["spool_path"], row["size_bytes"]) for row in conn.execute(
+                "SELECT digest, spool_path, size_bytes FROM capture_assets")}
+            result = self.spool.reconcile(protected, catalog, now=now)
+            conn.executemany("DELETE FROM capture_assets WHERE digest=?", ((digest,) for digest in result.stale))
+            self._register_assets(conn, result.changed)
+            conn.execute("COMMIT")
+            return result.files_removed
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+
+    async def sweep_assets(self) -> int:
+        async with self._lock:
+            return await run_asset_sweep(self._sweep_assets_sync)
 
     @staticmethod
     def _row(row: sqlite3.Row) -> dict[str, Any]:
@@ -400,7 +354,8 @@ class SQLiteJobStore:
             WHERE id=?4 AND reply_to=?5 AND state='succeeded' AND document_id IS NOT NULL
               AND created_at>?6 AND video_url='' AND json_array_length(image_refs)>=2
               AND (?1='split' AND group_count<json_array_length(image_refs) OR ?1='merge' AND group_count>1)
-            RETURNING id,state""", (command, uuid4().hex, now, str(job_id), reply_to, now - 48 * 3600)).fetchone()
+            RETURNING id,state""", (command, uuid4().hex, now, str(job_id), reply_to,
+                                    now - REGROUP_WINDOW_SECONDS)).fetchone()
 
     async def regroup(self, job_id, command, reply_to):
         async with self._lock:

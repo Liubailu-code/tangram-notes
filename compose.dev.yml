@@ -1,0 +1,7 @@
+services:
+  note-agent:
+    image: note-agent-backend:local
+    pull_policy: build
+    build:
+      context: ./agent
+      target: base

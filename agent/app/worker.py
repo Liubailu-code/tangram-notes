@@ -1,18 +1,24 @@
 import asyncio
 import logging
 import os
+import sqlite3
+import sys
+import time
+from contextlib import AsyncExitStack
 from functools import partial
 
 import httpx
+from asyncpg import PostgresError
 from redis.exceptions import RedisError
 
 from . import store
+from .ai.client import OpenAICompatibleClient
 from .core.orchestrator import apply_move, apply_regroup, process_capture
-from .main import secret
+from .full_config import FullConfigError, worker_config
 from .notifications import deliver_notice
 from .processing import ProcessingError
-from .ai.client import OpenAICompatibleClient, model_config
 from .sinks import create_sink
+from .stores.base import ASSET_SWEEP_INTERVAL
 from .stores.postgres_store import PostgresJobStore
 
 LOG = logging.getLogger(__name__)
@@ -27,28 +33,33 @@ async def notify(pool, client, token):
 
 
 async def main():
-    sink_name = os.getenv("NOTE_SINK", "siyuan").lower()
-    if sink_name == "siyuan":
-        token = os.getenv("SIYUAN_API_TOKEN", "")
-        if not token:
-            raise RuntimeError("Set SIYUAN_API_TOKEN before starting the worker")
-    callback = secret("ASTRBOT_CALLBACK_TOKEN", optional=True)
+    config = worker_config()
     enabled = os.getenv("MEDIA_ENABLED", "0") == "1"
-    async with (await store.connect()) as pool, store.redis_client() as redis, httpx.AsyncClient(
-        timeout=15, trust_env=False, follow_redirects=False,
-    ) as client:
+    try:
+        spool = store.asset_spool()
+    except (OSError, RuntimeError):
+        raise FullConfigError("worker", [("ASSET_SPOOL_PATH", "unavailable")]) from None
+    async with httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False) as client, AsyncExitStack() as stack:
         try:
-            notes = create_sink(client, name=sink_name)
-            llm = OpenAICompatibleClient(client, model_config("LLM"))
-            vlm = OpenAICompatibleClient(client, model_config("VLM"))
-        except ValueError as error:
-            raise RuntimeError(f"invalid sink or AI configuration: {error}") from error
+            notes = create_sink(client, name=config.sink_name)
+        except (OSError, RuntimeError, sqlite3.Error):
+            raise FullConfigError("worker", [("MARKDOWN_VAULT_PATH", "unavailable")]) from None
+        llm = OpenAICompatibleClient(client, config.llm)
+        vlm = OpenAICompatibleClient(client, config.vlm)
+        pool = await stack.enter_async_context(await store.connect())
+        redis = await stack.enter_async_context(store.redis_client())
         batches = PostgresJobStore(pool)
         finish_move = partial(store.finish_move, pool)
         finish_regroup = partial(store.finish_regroup, pool)
+        sweep_at = time.monotonic() + ASSET_SWEEP_INTERVAL
         while True:
-            await notify(pool, client, callback)
-            store.ASSET_SPOOL.cleanup()
+            await notify(pool, client, config.callback)
+            if time.monotonic() >= sweep_at:
+                sweep_at = time.monotonic() + ASSET_SWEEP_INTERVAL
+                try:
+                    await store.sweep_assets(pool, spool)
+                except (OSError, ValueError, PostgresError, TimeoutError) as error:
+                    LOG.warning("Asset sweep failed: %s", type(error).__name__)
             job = await store.claim(pool)
             if not job:
                 try:
@@ -79,6 +90,14 @@ async def main():
                                    group_reason=payload.get("group_reason"))
 
 
-if __name__ == "__main__":
+def cli():
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except FullConfigError as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(78) from None
+
+
+if __name__ == "__main__":
+    cli()

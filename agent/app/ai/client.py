@@ -37,8 +37,9 @@ def model_config(prefix: str = "MODEL") -> ModelConfig:
     values = ModelConfig(*(legacy[key] or fallback[key] for key in ("base_url", "api_key", "model")))
     if values.base_url:
         parts = urlsplit(values.base_url)
-        if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password
-                or parts.query or parts.fragment):
+        if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None
+                or parts.password is not None or parts.query or parts.fragment or parts.port == 0
+                or "\\" in values.base_url or any(ord(char) <= 32 for char in values.base_url)):
             raise ValueError(f"invalid {prefix} base URL")
         if parts.scheme == "http" and parts.hostname.lower() not in _LOCAL_HTTP_HOSTS:
             raise ValueError(f"invalid {prefix} base URL: HTTPS is required outside loopback")

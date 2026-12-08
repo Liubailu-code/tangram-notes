@@ -50,15 +50,16 @@ python scripts/repository_audit.py
 
 ```bash
 docker compose --profile '*' config --quiet
+docker compose -f deploy/compose.full.yml --profile '*' config --quiet
 ```
 
 ## CI 检查范围
 
 每次推送到 `main` 或提交 Pull Request 时，GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）会自动执行以下检查：
 
-1. **Compose 配置校验**：检查所有 profile 下的 `docker-compose.yml` 语法与配置完整性。
+1. **Compose 配置校验**：检查 Lite 和 Full 入口及各自的 profile。
 2. **核心单测与 PostgreSQL 集成测试**：在隔离的 PostgreSQL 16 服务上验证 API 契约、幂等去重、任务租约认领与恢复、Worker 写入思源及 AstrBot 插件语法。
-3. **端到端容错验收**：拉起核心 Compose 服务，验证停止 Redis 后 API 健康检查与持久化收录仍正常可用。
+3. **部署冒烟测试**：确认 Lite 能从控制台试录接口写出 Markdown，并验证停止 Redis 后 Full 仍可接收收录。
 4. **仓库安全与文档审计**：运行 `scripts/repository_audit.py`，检查是否存在受禁文件、疑似令牌/私钥以及文档相对路径断链。
 
 详细生产部署与联调步骤请参阅 [部署与联调手册](docs/note-agent-stack.md)。

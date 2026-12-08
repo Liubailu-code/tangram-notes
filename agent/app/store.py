@@ -3,7 +3,7 @@ import json
 import logging
 import os
 from datetime import UTC, datetime
-from pathlib import Path
+from functools import lru_cache
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -12,13 +12,26 @@ from redis.exceptions import RedisError
 
 from .core.aggregator import append_text, available_at, fits_batch
 from .core.models import PreparedCapture
-from .core.revisions import note_key, output_revision
-from .stores.base import AssetSpool
+from .core.revisions import REGROUP_WINDOW_SECONDS, note_key, output_revision
+from .stores.base import AssetSpool, run_asset_sweep
+from .stores.migrations import migrate_postgres
 
 WAKE_KEY = "capture:wake"
+_ASSET_LOCK = 6172027
 LOG = logging.getLogger(__name__)
-ASSET_SPOOL = AssetSpool(os.getenv("ASSET_SPOOL_PATH", "data/agent/spool"),
-                         int(os.getenv("ASSET_TTL_SECONDS", str(48 * 3600))))
+
+
+@lru_cache(maxsize=1)
+def _open_spool(path: str, ttl: int) -> AssetSpool:
+    spool = AssetSpool(path, ttl)
+    if not os.access(spool.root, os.W_OK | os.X_OK):
+        raise PermissionError("asset spool not writable")
+    return spool
+
+
+def asset_spool() -> AssetSpool:
+    return _open_spool(os.getenv("ASSET_SPOOL_PATH", "data/agent/spool"),
+                       int(os.getenv("ASSET_TTL_SECONDS", str(48 * 3600))))
 
 
 async def connect():
@@ -38,36 +51,14 @@ def redis_client():
 
 
 async def initialize(pool):
-    async with pool.acquire() as connection, connection.transaction():
-        await connection.execute("SELECT pg_advisory_xact_lock(6172026)")
-        if await connection.fetchval("SELECT to_regclass('public.capture_jobs')"):
-            await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS image_refs jsonb NOT NULL DEFAULT '[]'::jsonb")
-            if await connection.fetchval("""SELECT 1 FROM information_schema.columns
-                                          WHERE table_schema='public' AND table_name='capture_jobs'
-                                            AND column_name='images'"""):
-                # Existing installations may still have the old bytea[] column.
-                # Make it nullable before new submissions stop writing it.
-                await connection.execute("ALTER TABLE capture_jobs ALTER COLUMN images DROP NOT NULL")
-        await connection.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS image_refs jsonb NOT NULL DEFAULT '[]'::jsonb")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS document_title text")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS document_path text")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS document_tags jsonb NOT NULL DEFAULT '[]'::jsonb")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS group_count integer NOT NULL DEFAULT 1")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS group_reason text")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_command text")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_path text")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_requested_at timestamptz")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_note integer")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_error text")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS active_revision text NOT NULL DEFAULT ''")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS control_revision text")
-        await connection.execute("ALTER TABLE capture_jobs ADD COLUMN IF NOT EXISTS audio_ref text")
+    await migrate_postgres(pool)
 
 
 async def submit(pool, capture):
     text, url, reply_to, images, digest, audio = PreparedCapture(*capture)
     async with pool.acquire() as connection, connection.transaction():
+        if images or audio is not None:
+            await retain_spool(connection)
         if reply_to and not url and audio is None:
             # Serialize submissions in one conversation, including its first batch.
             await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", reply_to)
@@ -77,11 +68,12 @@ async def submit(pool, capture):
         if duplicate:
             return duplicate, True
 
-        assets = await asyncio.to_thread(lambda: [ASSET_SPOOL.put(image) for image in images])
+        spool = asset_spool()
+        assets = await asyncio.to_thread(lambda: [spool.put(image) for image in images])
         refs = [asset.digest for asset in assets]
         audio_ref = None
         if audio is not None:
-            asset = await asyncio.to_thread(ASSET_SPOOL.put, audio)
+            asset = await asyncio.to_thread(spool.put, audio)
             audio_ref = asset.digest
             assets.append(asset)
         now = await connection.fetchval("SELECT clock_timestamp()")
@@ -128,9 +120,35 @@ async def _register_assets(connection, assets):
     for asset in sorted(assets, key=lambda asset: asset.digest):
         await connection.execute(
             """INSERT INTO capture_assets (digest, spool_path, size_bytes)
-               VALUES ($1, $2, $3) ON CONFLICT (digest) DO NOTHING""",
+               VALUES ($1, $2, $3) ON CONFLICT (digest) DO UPDATE
+               SET spool_path=excluded.spool_path, size_bytes=excluded.size_bytes""",
             asset.digest, str(asset.path), asset.size,
         )
+
+
+async def retain_spool(connection):
+    await connection.execute("SELECT pg_advisory_xact_lock_shared($1::bigint)", _ASSET_LOCK)
+
+
+async def sweep_assets(pool, spool):
+    async with pool.acquire() as connection, connection.transaction():
+        # Submissions and requeues hold the shared lock through their commits.
+        if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1::bigint)", _ASSET_LOCK):
+            return 0
+        now = await connection.fetchval("SELECT clock_timestamp()")
+        jobs = await connection.fetch("""SELECT image_refs, audio_ref FROM capture_jobs
+            WHERE state IN ('queued', 'running') OR
+                  (state='succeeded' AND created_at>$1 AND video_url='' AND jsonb_array_length(image_refs)>=2)
+            """, datetime.fromtimestamp(now.timestamp() - REGROUP_WINDOW_SECONDS, UTC))
+        protected = {digest for job in jobs for digest in json.loads(job["image_refs"])}
+        protected.update(job["audio_ref"] for job in jobs if job["audio_ref"])
+        rows = await connection.fetch("SELECT digest, spool_path, size_bytes FROM capture_assets")
+        catalog = {row["digest"]: (row["spool_path"], row["size_bytes"]) for row in rows}
+        result = await run_asset_sweep(spool.reconcile, protected, catalog, now=now.timestamp())
+        if result.stale:
+            await connection.execute("DELETE FROM capture_assets WHERE digest=ANY($1::text[])", list(result.stale))
+        await _register_assets(connection, result.changed)
+        return result.files_removed
 
 
 async def wake(redis):
@@ -152,15 +170,17 @@ async def move(pool, job_id, path, note_index, reply_to):
 
 
 async def regroup(pool, job_id, command, reply_to):
-    return await pool.fetchrow(
-        """UPDATE capture_jobs SET control_command=$2, control_revision=$3, control_error=NULL,
-                    control_path=NULL, control_note=NULL, control_requested_at=now(),
-                    state='queued', attempts=0, available_at=now()
-           WHERE id=$1 AND reply_to=$4 AND state='succeeded' AND document_id IS NOT NULL
-             AND created_at>now()-interval '48 hours' AND video_url=''
-             AND jsonb_array_length(image_refs)>=2
-             AND ($2='split' AND group_count<jsonb_array_length(image_refs) OR $2='merge' AND group_count>1)
-           RETURNING id,state""", job_id, command, uuid4().hex, reply_to)
+    async with pool.acquire() as connection, connection.transaction():
+        await retain_spool(connection)
+        return await connection.fetchrow(
+            """UPDATE capture_jobs SET control_command=$2, control_revision=$3, control_error=NULL,
+                        control_path=NULL, control_note=NULL, control_requested_at=now(),
+                        state='queued', attempts=0, available_at=now()
+               WHERE id=$1 AND reply_to=$4 AND state='succeeded' AND document_id IS NOT NULL
+                 AND created_at>clock_timestamp()-$5::int * interval '1 second' AND video_url=''
+                 AND jsonb_array_length(image_refs)>=2
+                 AND ($2='split' AND group_count<jsonb_array_length(image_refs) OR $2='merge' AND group_count>1)
+               RETURNING id,state""", job_id, command, uuid4().hex, reply_to, REGROUP_WINDOW_SECONDS)
 
 
 async def claim(pool):
@@ -192,13 +212,14 @@ async def claim(pool):
         if hydrated["control_command"] == "move":
             return hydrated
         if hydrated["audio_ref"]:
-            hydrated["audio"] = await asyncio.to_thread(ASSET_SPOOL.get, hydrated["audio_ref"])
+            hydrated["audio"] = await asyncio.to_thread(asset_spool().get, hydrated["audio_ref"])
         try:
             refs = json.loads(hydrated.get("image_refs") or "[]")
         except (TypeError, json.JSONDecodeError):
             refs = []
         legacy_images = hydrated.get("images")
-        hydrated["images"] = [ASSET_SPOOL.get(ref) for ref in refs]
+        spool = asset_spool()
+        hydrated["images"] = [spool.get(ref) for ref in refs]
         if not refs and legacy_images:
             # Rows created before the spool migration can still be read while
             # they drain; new rows never write this legacy column.

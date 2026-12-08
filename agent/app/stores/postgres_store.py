@@ -59,9 +59,11 @@ class PostgresJobStore:
             WHERE ($1::text IS NULL OR state=$1) ORDER BY created_at DESC LIMIT $2""", state, limit)
 
     async def retry_failed(self, batch_id):
-        updated = await self.pool.fetchval("""UPDATE capture_jobs SET state='queued',attempts=0,
-            available_at=now(),error=NULL,lease_id=NULL,lease_until=NULL,notify_after=NULL
-            WHERE id=$1 AND state='failed' AND control_command IS NULL RETURNING id""", batch_id)
+        async with self.pool.acquire() as connection, connection.transaction():
+            await _legacy().retain_spool(connection)
+            updated = await connection.fetchval("""UPDATE capture_jobs SET state='queued',attempts=0,
+                available_at=now(),error=NULL,lease_id=NULL,lease_until=NULL,notify_after=NULL
+                WHERE id=$1 AND state='failed' AND control_command IS NULL RETURNING id""", batch_id)
         if updated:
             try:
                 async with asyncio.timeout(0.25):

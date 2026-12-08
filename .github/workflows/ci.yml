@@ -36,6 +36,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: docker compose --profile '*' config --quiet
+      - run: docker compose -f deploy/compose.lite.yml --profile '*' config --quiet
+      - run: docker compose -f deploy/compose.full.yml --profile '*' config --quiet
       - run: pip install -r agent/requirements.txt PyYAML
       - name: Capture API, isolation, lease recovery and note writing
         env:
@@ -45,14 +47,39 @@ jobs:
           POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
         run: python -m unittest discover -s agent/tests -v
       - run: python -m compileall -q integrations
-      - name: Compose API stays available with Redis stopped
+      - name: Compose archives to Markdown without SiYuan and accepts captures without Redis
+        env:
+          NOTE_SINK: markdown_vault
         run: |
+          docker compose -f deploy/compose.full.yml up --build --wait --wait-timeout 120 agent-worker local-ingress
+          running=$(docker compose -f deploy/compose.full.yml ps --status running --services)
+          if grep -Fxq siyuan <<< "$running"; then
+            echo 'The Markdown route unexpectedly started SiYuan' >&2
+            exit 1
+          fi
+          receipt=$(curl --fail --silent --show-error http://127.0.0.1:8000/api/v1/ingest \
+            -H "X-Internal-Token: $INTERNAL_API_TOKEN" -H 'Content-Type: application/json' \
+            -d '{"text":"CI Full Markdown capture"}')
+          id=$(jq -er .id <<< "$receipt")
+          state=
+          for attempt in {1..30}; do
+            job=$(curl --fail --silent --show-error "http://127.0.0.1:8000/api/v1/admin/jobs/$id" \
+              -H "X-Internal-Token: $INTERNAL_API_TOKEN")
+            state=$(jq -er .state <<< "$job")
+            [[ "$state" != queued && "$state" != running ]] && break
+            sleep 1
+          done
+          if [[ "$state" != succeeded ]]; then
+            jq '{state, error}' <<< "$job"
+            exit 1
+          fi
+          docker compose -f deploy/compose.full.yml exec -T agent-worker grep -Frq 'CI Full Markdown capture' /notes/Inbox
           mkdir -p data/siyuan/workspace
           sudo chown -R 1000:1000 data/siyuan
-          docker compose up --build --wait --wait-timeout 120 agent-api siyuan local-ingress
+          docker compose -f deploy/compose.full.yml up --wait --wait-timeout 120 siyuan
           curl --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors \
             http://127.0.0.1:6806/api/system/version
-          docker compose stop redis
+          docker compose -f deploy/compose.full.yml stop redis
           curl --fail --silent --show-error --retry 5 --retry-delay 1 --retry-all-errors \
             http://127.0.0.1:8000/healthz
           curl --fail --silent --show-error http://127.0.0.1:8000/api/v1/ingest \
@@ -60,10 +87,50 @@ jobs:
             -d '{"text":"CI durable acceptance without Redis"}'
       - name: Compose logs
         if: failure()
-        run: docker compose logs --no-color
+        run: docker compose -f deploy/compose.full.yml logs --no-color
       - name: Stop isolated Compose stack
         if: always()
-        run: docker compose down
+        run: docker compose -f deploy/compose.full.yml down
+  lite-compose:
+    name: Note Agent / Lite Markdown smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      INTERNAL_API_TOKEN: fixture-only-ingest-token-0123456789
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start Lite and verify a Markdown capture
+        run: |
+          mkdir -p data/agent-lite data/vault
+          export NOTE_AGENT_UID="$(id -u)" NOTE_AGENT_GID="$(id -g)"
+          docker compose -f docker-compose.yml -f compose.dev.yml up --build --wait --wait-timeout 90
+          curl --fail --silent --show-error http://127.0.0.1:8000/console >/dev/null
+          receipt=$(curl --fail --silent --show-error http://127.0.0.1:8000/api/v1/admin/capture \
+            -H "X-Internal-Token: $INTERNAL_API_TOKEN" -H 'Content-Type: application/json' \
+            -d '{"text":"CI Lite Markdown capture"}')
+          id=$(jq -er .id <<< "$receipt")
+          for attempt in {1..30}; do
+            job=$(curl --fail --silent --show-error "http://127.0.0.1:8000/api/v1/admin/jobs/$id" \
+              -H "X-Internal-Token: $INTERNAL_API_TOKEN")
+            state=$(jq -er .state <<< "$job")
+            if [[ "$state" == succeeded ]]; then
+              grep -Frq 'CI Lite Markdown capture' data/vault/Inbox
+              exit $?
+            fi
+            if [[ "$state" == failed ]]; then
+              jq '{state, error}' <<< "$job"
+              exit 1
+            fi
+            sleep 1
+          done
+          echo 'Lite capture did not succeed within 30 seconds' >&2
+          exit 1
+      - name: Lite logs
+        if: failure()
+        run: docker compose -f docker-compose.yml -f compose.dev.yml logs --no-color
+      - name: Stop Lite
+        if: always()
+        run: docker compose -f docker-compose.yml -f compose.dev.yml down
   media-runtime:
     name: Note Agent / Offline audio decoder
     runs-on: ubuntu-latest
@@ -88,3 +155,28 @@ jobs:
           python-version: '3.12'
       - run: python scripts/repository_audit.py
       - run: python -m compileall -q agent/app integrations
+  publish-lite:
+    name: Publish multi-arch Lite image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [note-agent, lite-compose, repository]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build and push for amd64 and arm64
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --target base --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$image:main" --tag "$image:sha-$GITHUB_SHA" --push agent

@@ -1,6 +1,5 @@
-# Full route uses the hardened, multi-network stack from the compatibility
-# compose file at the repository root. Keep this path stable for setup scripts.
-include:
-  - ../docker-compose.yml
+# Full route uses the dedicated PostgreSQL/Redis/SiYuan stack at the repo root.
+name: note-agent-stack
 
-services: {}
+include:
+  - ../docker-compose.full.yml

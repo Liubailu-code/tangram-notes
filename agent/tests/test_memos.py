@@ -65,8 +65,8 @@ class MemosFixture:
 
 class MemosTests(unittest.IsolatedAsyncioTestCase):
     def test_compose_limits_token_to_lite_agent(self):
-        for filename, consumers in (("compose.lite.yml", {"note-agent"}), ("compose.full.yml", set())):
-            compose = yaml.safe_load((ROOT / "deploy" / filename).read_text(encoding="utf-8"))
+        for filename, consumers in (("docker-compose.yml", {"note-agent"}), ("docker-compose.full.yml", set())):
+            compose = yaml.safe_load((ROOT / filename).read_text(encoding="utf-8"))
             self.assertEqual({name for name, service in compose["services"].items()
                               if "MEMOS_API_TOKEN" in service.get("environment", {})}, consumers)
 

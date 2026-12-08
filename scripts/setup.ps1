@@ -1,8 +1,8 @@
-param([ValidateSet('lite','full')][string]$Route = '')
+param([ValidateSet('lite','full')][string]$Route = '', [switch]$NonInteractive)
 $ErrorActionPreference = 'Stop'
 
 if (-not $Route) {
-    $answer = Read-Host 'Deployment route [lite/full] (lite)'
+    $answer = if (-not $NonInteractive) { Read-Host 'Deployment route [lite/full] (lite)' }
     $Route = if ($answer) { $answer.ToLowerInvariant() } else { 'lite' }
 }
 if ($Route -notin @('lite','full')) { throw 'Route must be lite or full' }
@@ -27,36 +27,53 @@ function Set-EnvValue([string]$Name, [string]$Value) {
     if (-not $found) { $lines += "$Name=$Value" }
     Set-Content -LiteralPath '.env' -Value $lines -Encoding utf8NoBOM
 }
+function Get-EnvValue([string]$Name) {
+    $line = Get-Content -LiteralPath '.env' | Where-Object { $_ -like "$Name=*" } | Select-Object -Last 1
+    if ($line) { $line.Substring($Name.Length + 1) }
+}
+function Initialize-Secret([string]$Name) {
+    $current = Get-EnvValue $Name
+    if (-not $current -or $current -eq 'CHANGE_ME') {
+        Set-EnvValue $Name (New-Secret)
+    }
+}
 
 if ($Route -eq 'lite') {
-    Set-EnvValue 'INTERNAL_API_TOKEN' (New-Secret)
-    Set-EnvValue 'GATEWAY_API_TOKEN' (New-Secret)
-    Set-EnvValue 'ASTRBOT_CALLBACK_TOKEN' (New-Secret)
-    $vault = Read-Host 'Markdown vault directory (./data/vault)'
+    @('INTERNAL_API_TOKEN','GATEWAY_API_TOKEN','ASTRBOT_CALLBACK_TOKEN') | ForEach-Object {
+        Initialize-Secret $_
+    }
+    if (-not $NonInteractive) {
+        $vaultInput = Read-Host 'Markdown vault directory (blank keeps the current path or ./data/vault)'
+        if ($vaultInput) { Set-EnvValue 'MARKDOWN_VAULT_HOST_PATH' $vaultInput }
+        $aiUrl = Read-Host 'AI base URL (blank keeps the current setting)'
+        if ($aiUrl) {
+            Set-EnvValue 'AI_BASE_URL' $aiUrl
+            Set-EnvValue 'AI_API_KEY' (Read-Host 'AI API key' -MaskInput)
+            Set-EnvValue 'AI_MODEL' (Read-Host 'AI model')
+        }
+    }
+    $vault = Get-EnvValue 'MARKDOWN_VAULT_HOST_PATH'
     if (-not $vault) { $vault = './data/vault' }
-    Set-EnvValue 'MARKDOWN_VAULT_HOST_PATH' $vault
-    $aiUrl = Read-Host 'AI base URL (blank disables AI)'
-    if ($aiUrl) {
-        Set-EnvValue 'AI_BASE_URL' $aiUrl
-        Set-EnvValue 'AI_API_KEY' (Read-Host 'AI API key')
-        Set-EnvValue 'AI_MODEL' (Read-Host 'AI model')
-    }
     New-Item -ItemType Directory -Force -Path $vault, 'data/agent-lite' | Out-Null
-    $file = 'deploy/compose.lite.yml'
+    $composeArgs = @()
 } else {
-    @('SIYUAN_ACCESS_AUTH_CODE','SIYUAN_API_TOKEN','POSTGRES_PASSWORD','REDIS_PASSWORD',
+    @('SIYUAN_ACCESS_AUTH_CODE','POSTGRES_PASSWORD','REDIS_PASSWORD',
       'INTERNAL_API_TOKEN','GATEWAY_API_TOKEN','ASTRBOT_CALLBACK_TOKEN') | ForEach-Object {
-        Set-EnvValue $_ (New-Secret)
+        Initialize-Secret $_
     }
-    New-Item -ItemType Directory -Force -Path 'data/postgres','data/redis',
-      'data/siyuan/workspace','data/agent-spool' | Out-Null
-    $file = 'deploy/compose.full.yml'
+    if (Select-String -LiteralPath '.env' -Quiet -Pattern '^\s*\w+\s*=\s*(?:"CHANGE_ME"|''CHANGE_ME''|CHANGE_ME)\s*(?:#.*)?$') {
+        throw 'Replace remaining CHANGE_ME placeholders in .env before starting Full.'
+    }
+    New-Item -ItemType Directory -Force -Path 'data/postgres','data/redis','data/astrbot',
+      'data/siyuan/workspace','data/napcat/qq','data/napcat/config' | Out-Null
+    $composeArgs = @('-f', 'deploy/compose.full.yml')
 }
 
 if (Get-Command docker -ErrorAction SilentlyContinue) {
-    docker compose -f $file config --quiet
+    docker compose @composeArgs config --quiet
+    if ($LASTEXITCODE -ne 0) { throw 'Docker Compose configuration check failed.' }
 } else {
     Write-Warning 'Docker was not found. Install Docker Desktop/Engine before starting.'
 }
-Write-Host "Start with: docker compose -f $file up -d"
+Write-Host ('Start with: ' + ((@('docker', 'compose') + $composeArgs + @('up', '-d')) -join ' '))
 Write-Host 'Console: http://127.0.0.1:8000/console'

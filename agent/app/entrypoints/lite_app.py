@@ -6,8 +6,10 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import sqlite3
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,7 +25,10 @@ from ..processing import ProcessingError
 from ..ai.client import OpenAICompatibleClient, model_config
 from ..sinks import create_sink
 from ..stores import AssetSpool, SQLiteJobStore
+from ..stores.base import ASSET_SWEEP_INTERVAL
 from ..web import PRIVATE_HEADERS, console_routes, require_personal
+
+LOG = logging.getLogger(__name__)
 
 
 def _path(name: str, default: str) -> Path:
@@ -66,14 +71,20 @@ class _LiteRuntime:
         self.notes = notes
         media_enabled = os.getenv("MEDIA_ENABLED", "0") == "1"
         callback = os.getenv("ASTRBOT_CALLBACK_TOKEN", "")
+        sweep_at = time.monotonic() + ASSET_SWEEP_INTERVAL
         while True:
             if len(callback) >= 32 and (notice := await self.store.claim_notice()):
                 if await deliver_notice(self.client, callback, notice):
                     await self.store.mark_notified(notice["id"])
+            if time.monotonic() >= sweep_at:
+                sweep_at = time.monotonic() + ASSET_SWEEP_INTERVAL
+                try:
+                    await self.store.sweep_assets()
+                except (OSError, ValueError, sqlite3.Error) as error:
+                    LOG.warning("Asset sweep failed: %s", type(error).__name__)
             job = await self.store.claim()
             if not job:
                 await self.store.wakeup.wait(1)
-                self.store.spool.cleanup()
                 continue
             if job.get("control_command") == "move":
                 await apply_move(job, notes, self.store.list_notes, self.store.finish_move)

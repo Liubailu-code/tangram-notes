@@ -14,6 +14,36 @@ from test_stack import png
 
 
 class LiteBatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_console_capture_reaches_local_vault_without_ai_or_im(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = {"SQLITE_PATH": str(root / "capture.sqlite3"),
+                        "MARKDOWN_VAULT_PATH": str(root / "vault"),
+                        "INTERNAL_API_TOKEN": "p" * 40}
+            with patch.dict("os.environ", settings, clear=True):
+                runtime = lite_app._LiteRuntime()
+                with patch.object(lite_app, "runtime", runtime):
+                    transport = httpx.ASGITransport(app=lite_app.app)
+                    async with lite_app.lifespan(lite_app.app), httpx.AsyncClient(
+                            transport=transport, base_url="http://fixture.test",
+                            headers={"X-Internal-Token": settings["INTERNAL_API_TOKEN"]}) as api:
+                        message = "First capture from the local console."
+                        receipt = await api.post("/api/v1/admin/capture", json={"text": message})
+                        self.assertEqual(receipt.status_code, 202, receipt.text)
+                        job_id = receipt.json()["id"]
+                        async with asyncio.timeout(5):
+                            while True:
+                                response = await api.get(f"/api/v1/admin/jobs/{job_id}")
+                                self.assertEqual(response.status_code, 200, response.text)
+                                job = response.json()
+                                if job["state"] in {"succeeded", "failed"}:
+                                    break
+                                await asyncio.sleep(0.02)
+                        self.assertEqual(job["state"], "succeeded", job)
+                        note = root / "vault" / job["document_id"]
+                        self.assertEqual(note.parent.name, "Inbox")
+                        self.assertIn(message, note.read_text(encoding="utf-8"))
+
     async def test_worker_writes_one_note_and_sends_one_notice(self):
         await self.check_capture(split=False)
 

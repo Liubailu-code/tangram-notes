@@ -9,11 +9,28 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, Sequence
 from uuid import UUID, uuid4
+
+
+ASSET_SWEEP_INTERVAL = 60
+_ASSET_FILE = re.compile(r"([0-9a-f]{64})\.bin")
+_TEMP_FILE = re.compile(r"\.[0-9a-f]{64}\.bin\.[0-9a-f]{32}\.tmp")
+
+
+async def run_asset_sweep(operation, *args, **kwargs):
+    # A cancelled worker must not release its write lock while files are being removed.
+    task = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task, return_exceptions=True)
+        raise
 
 
 @dataclass(frozen=True)
@@ -23,6 +40,13 @@ class AssetRef:
     digest: str
     path: Path
     size: int
+
+
+@dataclass(frozen=True)
+class AssetSweep:
+    stale: set[str]
+    changed: list[AssetRef]
+    files_removed: int
 
 
 class AssetSpool:
@@ -67,20 +91,35 @@ class AssetSpool:
         except FileNotFoundError:
             return None
 
-    def cleanup(self, *, now: float | None = None) -> int:
-        """Remove expired spool files and return the number removed."""
-        cutoff = (time.time() if now is None else now) - self.ttl_seconds
-        removed = 0
+    def reconcile(self, protected: set[str], catalog: dict[str, tuple[str, int]],
+                  *, now: float | None = None) -> AssetSweep:
+        """Sweep known spool files and compare surviving files with the catalog."""
+        now = time.time() if now is None else now
+        cutoff = now - self.ttl_seconds
+        temp_cutoff = now - max(self.ttl_seconds, 3600)
+        seen: set[str] = set()
+        changed = []
+        files_removed = 0
         for path in self.root.iterdir():
-            if not path.is_file() or path.name.startswith("."):
+            asset = _ASSET_FILE.fullmatch(path.name)
+            if not asset and not _TEMP_FILE.fullmatch(path.name):
                 continue
             try:
-                if path.stat().st_mtime < cutoff:
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                digest = asset[1] if asset else None
+                expiry = cutoff if digest else temp_cutoff
+                if info.st_mtime < expiry and digest not in protected:
                     path.unlink()
-                    removed += 1
+                    files_removed += 1
+                elif digest:
+                    seen.add(digest)
+                    if catalog.get(digest) != (str(path), info.st_size):
+                        changed.append(AssetRef(digest, path, info.st_size))
             except FileNotFoundError:
                 continue
-        return removed
+        return AssetSweep(catalog.keys() - seen, changed, files_removed)
 
 
 class JobStore(Protocol):

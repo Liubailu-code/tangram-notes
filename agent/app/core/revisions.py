@@ -1,5 +1,7 @@
 """Stable note keys for original and reprocessed archives."""
 
+REGROUP_WINDOW_SECONDS = 48 * 3600
+
 
 def note_key(revision, index):
     return f"{revision}:{index}" if revision else str(index)

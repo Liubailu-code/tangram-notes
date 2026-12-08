@@ -88,13 +88,15 @@ class PipelineSink:
 
 
 def create_sink(client: httpx.AsyncClient, *, name: str | None = None) -> PipelineSink:
-    sink_name = (name or os.getenv("NOTE_SINK", "markdown_vault")).lower()
+    sink_name = (name if name is not None else os.getenv("NOTE_SINK") or "markdown_vault").strip().lower()
     if sink_name == "siyuan":
         sink = SiyuanSink(client)
     elif sink_name == "joplin":
         sink = JoplinSink(client)
     elif sink_name == "memos":
         sink = MemosSink(client)
-    else:
+    elif sink_name == "markdown_vault":
         sink = MarkdownVaultSink(Path(os.getenv("MARKDOWN_VAULT_PATH", "data/vault")).expanduser())
+    else:
+        raise ValueError("unsupported NOTE_SINK")
     return PipelineSink(sink)

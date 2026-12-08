@@ -12,7 +12,7 @@
 [![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 [![SiYuan Note](https://img.shields.io/badge/Sink-SiYuan%20Note-D23F31)](https://b3log.org/siyuan/)
 
-[项目初衷](#为什么做这个项目) · [核心特性](#核心特性) · [系统架构](#系统架构) · [快速开始](#快速开始) · [使用方式](#使用方式) · [配置说明](#环境变量配置) · [部署手册](docs/note-agent-stack.md)
+[项目初衷](#为什么做这个项目) · [核心特性](#核心特性) · [系统架构](#系统架构) · [快速开始](#双路线部署) · [使用方式](#使用方式) · [配置说明](#环境变量配置) · [部署手册](docs/note-agent-stack.md)
 
 </div>
 
@@ -20,52 +20,35 @@
 
 ## 双路线部署
 
-当前版本由一套共享处理内核和两条可替换部署路线组成：
-
 | 路线 | 适用场景 | 启动命令 |
 | --- | --- | --- |
-| Lite BYO-Notes | 已有思源、Joplin、Memos、Obsidian、Logseq 或本地 Markdown 库 | `docker compose -f deploy/compose.lite.yml up -d` |
-| Full Self-Hosted | 需要 PostgreSQL/Redis/思源隔离全栈 | `docker compose -f deploy/compose.full.yml up -d` |
+| [Lite：个人快速上手](#lite个人快速上手)（默认） | SQLite + 本地 Markdown 库，可直接接入 Obsidian 或 Logseq | `docker compose up -d` |
+| [Full：专业自托管](docs/note-agent-stack.md) | 独立 PostgreSQL、Redis 和思源，服务分网部署 | `docker compose -f deploy/compose.full.yml up -d` |
 
-Lite 使用 SQLite WAL 保存元数据，图片进入带 TTL 清理的本地 spool；
-Markdown Sink 写入 Obsidian/Logseq 兼容的 Frontmatter 和 FTS5 索引。可先运行
-`scripts/setup.sh lite`（Windows 使用 `scripts/setup.ps1 -Route lite`）生成独立密钥。
-全新部署也可以直接复制 `.env.lite.example`，启动后打开控制台的“快速测试收录”
-面板，用文字或截图在不接入 IM 的情况下验证完整流水线。
+### Lite：个人快速上手
 
-Lite 和 Full 的私聊截图收录都使用持久化批次。同一会话连发的截图和补充文字会合并，
-静默 6 秒后开始处理，最长等 20 秒，每批最多 9 张图；附加消息共用同一个任务 ID 和完成回执。
-普通 HTTP 收录、独立视频和没有待处理截图的纯文本不等待。
+安装 Docker 与 Compose v2.20.0 或更新版本，在仓库根目录运行：
 
-启用模型后（推荐只配置 `AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL`），整理器会输出结构化标题、目录、标签、摘要和 Markdown 正文，并根据
-目标 Sink 的已有目录/标签约束结果；低置信度内容回退到 `Inbox`。AstrBot 私聊中
-可用 `/status` 查看最近任务；用 `/move /目录` 移动单篇，或用 `/move 2 /目录` 移动批次中的第 2 篇。
-目标目录需事先存在；移动失败时原收录仍保留，可在 `/status` 查看原因。
-同时配置 LLM 和 VLM 后，多图收录会按明显不同的主题拆成独立笔记；没有可靠分组结果、
-附言明确要求合并或含视频时仍保留一篇。完成后，可对近 48 小时内、原图尚在的多图批次发送
-`/split`（逐图拆分）或 `/merge`（整批合并）。操作生成新版，不覆盖旧笔记或同步其中的手工编辑；
-只有新版全部写入后，`/status` 才会切换。失败时仍显示原归档，已经写出的新版副本可能留在笔记库。
-部署后可打开 [本地控制台](http://127.0.0.1:8000/console)，用 `INTERNAL_API_TOKEN` 解锁。
-可筛选收录状态、查看分组与失败原因、重试失败任务。Lite 检查已配置的笔记后端，
-Full 检查 PostgreSQL。修改配置仍通过环境变量；控制台不保存或修改令牌。
-公网反代样例只开放收录接口，控制台保留在本地或经 SSH/VPN 访问。
+```bash
+bash scripts/setup.sh lite
+docker compose up -d
+```
 
-### Lite 接入 Joplin
+Windows 使用 PowerShell 7.2 或更新版本运行 `pwsh -File scripts/setup.ps1 -Route lite`，再执行同样的 Compose 命令。
 
-1. 在 Joplin Desktop 的 Web Clipper 设置中启用服务，记录显示的端口与授权令牌。
-2. 设置 `NOTE_SINK=joplin`、`JOPLIN_API_TOKEN` 和 `JOPLIN_NOTEBOOK_ID`。笔记本 ID 使用 [Joplin Data API 的笔记本列表](https://joplinapp.org/help/api/references/rest_api/#get-folders) 返回的 32 位十六进制 ID，不是名称。
-3. 在与 Joplin 同一台机器运行 Lite 时，`JOPLIN_BASE_URL` 默认是 `http://127.0.0.1:41184`。容器里的回环地址指向容器自身；若 Web Clipper 只监听宿主回环，直接在宿主运行 Lite（安装 `agent/requirements.txt` 后，在 `agent` 目录执行 `python -m uvicorn app.entrypoints.lite_app:app --host 127.0.0.1 --port 8000`），或配置受限的 HTTPS 转发。不要把 Web Clipper 暴露到公网；转发日志也不要保留查询参数。
-4. 启动后在本地控制台检查后端，再发一条带截图的测试收录。检查会验证令牌和目标笔记本，不会写入测试笔记。
+打开[本地控制台](http://127.0.0.1:8000/console)，用 `.env` 中的 `INTERNAL_API_TOKEN` 解锁，在「快速测试收录」提交一段文字或一张截图。状态变为「已归档」后，在所选笔记库的 `Inbox`（默认 `./data/vault/Inbox`）查看 Markdown 笔记。试录不需要 IM 或 AI。
 
-Joplin 归档固定写入上述笔记本；截图作为原生附件。任务重试不会覆盖用户已编辑的笔记。当前不支持 Joplin 的 `/move`、原生标签或关联笔记搜索。已经完成的收录不会因切换后端而迁移；切换前先处理完待归档任务。
+Lite 默认从 GHCR 拉取 `linux/amd64` 或 `linux/arm64` 镜像。安装旧版本或固定镜像时可设置 `NOTE_AGENT_IMAGE`。若镜像尚未发布或无法拉取，可从当前源码构建：
 
-### Lite 接入 Memos
+```bash
+docker compose -f docker-compose.yml -f compose.dev.yml up -d --build
+```
 
-1. 在 Memos 26.11.3 中为收录账号创建独立的[个人访问令牌](https://usememos.com/docs/integrations/api-access)。
-2. 设置 `NOTE_SINK=memos`、`MEMOS_API_TOKEN` 和 `MEMOS_BASE_URL`。地址填实例根地址，不加 `/api`；非回环地址必须使用 HTTPS。从容器部署时，填容器能访问的 HTTPS 地址。旧版 `/api/v1` 和 Blinko 不在支持范围内。
-3. 启动后在本地控制台检查后端，再发一条带截图的测试收录。检查只验证令牌，不写入内容。
+选择已有笔记服务或语音收录，请参阅 [Joplin](docs/integrations/joplin.md)、[Memos](docs/integrations/memos.md)、[语音收录](docs/integrations/voice.md)及[思源部署](docs/note-agent-stack.md)。
 
-条目以 `PRIVATE` 创建，不加入共享空间；截图作为原生附件，整理出的标签写为 `#标签`。重试不会覆盖已写入的条目。当前不支持 `/move` 或关联笔记搜索。若附件上传后条目未能创建，重试会复用这些附件；放弃任务后可能需要在 Memos 中清理未关联附件。
+> **已有 Full 部署**：以后运行 Full 的 `up`、`logs`、`down` 时都加上 `-f deploy/compose.full.yml`。数据不迁移；默认项目名与挂载路径不变。Lite 与 Full 都使用回环端口 `8000`，不要直接同时启动。
+
+> **镜像维护者**：首次发布后，检查 GHCR 包的可见性；[新包默认私有](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)，设为公开后其他用户才能匿名拉取。
 
 ## 为什么做这个项目
 
@@ -95,7 +78,7 @@ Joplin 归档固定写入上述笔记本；截图作为原生附件。任务重�
 ### 2. 可靠的异步处理与幂等去重
 - **事务持久化**：`FastAPI` 接收请求后直接写入 `PostgreSQL` 并基于目标、文本、视频地址与图片内容生成 SHA-256 摘要，重复提交幂等返回原任务 ID，不产生重复笔记。
 - **容错队列**：`Redis` 用于低延迟唤醒 Worker；即使 Redis 意外停止或重启，API 依然可正常接收请求，Worker 自动降级为数据库轮询并支持租约过期恢复与失败重试。
-- **确定性落库**：基于任务 ID 推导固定的思源文档路径与文档 ID，防止网络抖动重试导致重复建页。
+- **确定性落库**：基于任务 ID 确认已归档文档，防止网络抖动重试导致重复建页。
 
 ### 3. 可选媒体处理与 AI 增强（零配置也能用）
 - **B 站视频解析（`--profile media`）**：支持 B 站公开单视频及 `b23.tv` 分享短链；优先抓取公开字幕（中文/英文），无字幕时下载音轨并在本地使用 `faster-whisper`（CPU INT8）转写。
@@ -151,93 +134,6 @@ flowchart LR
 
 ---
 
-## 快速开始
-
-完整生产部署、网络边界说明、IM 平台接入及备份策略，请查阅 **[部署与联调手册](docs/note-agent-stack.md)**。以下为核心栈快速启动流程：
-
-### 环境要求
-
-- Linux 主机（推荐），安装 **Docker Engine 28+** 与 **Docker Compose v2**
-- 如需开启视频转写（`--profile media`）或 IM 网关（`--profile im`），请按 [docker-compose.yml](docker-compose.yml) 中的内存限额预留相应资源
-
-### 1. 克隆仓库并准备环境变量
-
-```bash
-git clone https://github.com/Liubailu-code/tangram-notes.git
-cd tangram-notes
-cp .env.example .env
-chmod 600 .env
-```
-
-编辑 `.env`，为每个 `CHANGE_ME` 字段生成独立的随机密钥（可用 `openssl rand -hex 32`），并将 `PUID` / `PGID` 设为宿主机运行用户 UID/GID。
-
-### 2. 初始化持久化目录
-
-```bash
-mkdir -p data/siyuan/workspace data/postgres data/redis
-# 如需启用 IM 网关或 QQ：
-# mkdir -p data/astrbot/plugins data/napcat/qq data/napcat/config
-chown -R "${PUID:-1000}:${PGID:-1000}" data/siyuan
-```
-
-### 3. 启动基础服务并初始化思源笔记
-
-```bash
-docker compose config --quiet
-docker compose up -d postgres redis siyuan local-ingress
-```
-
-通过 SSH 端口转发在本地浏览器打开思源笔记（默认仅监听宿主机回环 `127.0.0.1:6806`）：
-
-```bash
-ssh -L 6806:127.0.0.1:6806 user@your-server
-```
-
-1. 访问 `http://127.0.0.1:6806`，输入 `.env` 中的 `SIYUAN_ACCESS_AUTH_CODE` 解锁。
-2. 新建并打开一个独立的收件箱笔记本（例如 `Inbox`）。
-3. 在「设置 → 关于」复制 API Token，填入 `.env` 的 `SIYUAN_API_TOKEN`。
-4. 调用思源接口获取笔记本 ID，填入 `SIYUAN_DEFAULT_NOTEBOOK_ID`：
-   ```bash
-   curl -s -X POST http://127.0.0.1:6806/api/notebook/lsNotebooks \
-     -H "Authorization: Token <YOUR_SIYUAN_API_TOKEN>"
-   ```
-
-### 4. 启动收录 API 与 Worker
-
-```bash
-docker compose up -d --build agent-api agent-worker
-docker compose ps
-```
-
-### 5. 冒烟验证
-
-```bash
-# 健康检查
-curl --fail-with-body http://127.0.0.1:8000/healthz
-
-# 提交一条测试收录（使用 .env 中设置的 INTERNAL_API_TOKEN）
-curl --fail-with-body http://127.0.0.1:8000/api/v1/ingest \
-  -H "X-Internal-Token: $INTERNAL_API_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"text":"Tangram Notes deployment smoke test"}'
-
-# 查询任务状态（将 JOB_ID 替换为上一步返回的 id）
-curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
-  -H "X-Internal-Token: $INTERNAL_API_TOKEN"
-```
-
-状态流转为 `queued → running → succeeded` 后，即可在思源笔记对应笔记本的 `/Inbox` 目录下看到自动生成的文档。
-
-### 6. 按需开启可选模块
-
-| 模块 | 启动命令 | 说明 |
-| --- | --- | --- |
-| **IM 聊天机器人（飞书 / 企微）** | `docker compose --profile im up -d astrbot agent-api agent-worker` | 启动 AstrBot（回环 `6185`）并挂载内置 `astrbot_plugin_note_capture` 插件 |
-| **视频字幕 / Whisper 转写** | 在 `.env` 设置 `MEDIA_ENABLED=1`，执行 `docker compose --profile media up -d --build agent-worker media` | 首次转写会自动下载 Whisper 模型并缓存至命名卷 `media_models` |
-| **QQ 网关（可选）** | 自行准备并审查 NapCat 镜像后设置 `NAPCAT_IMAGE`，执行 `docker compose --profile im --profile qq up -d astrbot napcat` | 详见 [部署与联调手册](docs/note-agent-stack.md) |
-
----
-
 ## 使用方式
 
 ### 聊天软件私聊（飞书 / 企业微信 / QQ）
@@ -251,7 +147,9 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
   收录 一个很棒的系统提示词模板：...
   ```
 
-机器人会立即回复「已接收，后台处理中。」（重复内容会提示已收录状态）；后台写入思源笔记后，将异步回推「已写入思源笔记。」。
+机器人会立即回复「已接收，后台处理中。」（重复内容会提示已收录状态）；归档完成后异步回推「已写入笔记。」。
+
+使用 `/status` 查看最近任务；Markdown 和思源支持 `/move /目录`，多笔记批次可用 `/move 2 /目录`，目标目录需已存在。对 48 小时内仍保留原图的多图任务，可用 `/split` 或 `/merge` 生成新版本，旧笔记不会被覆盖。
 
 ### HTTP API / 手机快捷指令
 
@@ -271,7 +169,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 
 ### 思源笔记产出格式
 
-每条收录会在目标笔记本下自动创建文档 `/Inbox/YYYY-MM-DD <job_id>`，按实际启用的能力依次组织为：
+每条收录会在目标笔记本下自动创建文档 `/Inbox/YYYY-MM-DD <标题>`，按实际启用的能力依次组织为：
 
 1. `## 摘要（AI）`（配置 LLM 后自动生成）
 2. `## 原始内容`（原始文字 / Prompt / 链接）
@@ -283,7 +181,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 
 ## 环境变量配置
 
-完整模板见 [.env.example](.env.example)，核心参数如下：
+模板：[Lite](.env.lite.example)、[Full](.env.full.example)、[全部配置](.env.example)。
 
 | 分类 | 变量 | 必填 | 说明 |
 | --- | --- | --- | --- |
@@ -317,7 +215,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 │   │   ├── main.py                         # FastAPI 收录与状态查询接口
 │   │   ├── contracts.py                    # 请求校验、图片检查与幂等摘要
 │   │   ├── store.py                        # PostgreSQL 持久化、租约与 Redis 唤醒
-│   │   ├── schema.sql                      # 任务表结构与索引定义
+│   │   ├── migrations/                    # SQLite 与 PostgreSQL 的编号迁移
 │   │   ├── worker.py                       # 异步任务消费、重试与 IM 回执推送
 │   │   ├── processing.py                   # 思源写入、图片处理与 LLM/VLM 调用
 │   │   ├── media.py                        # B 站字幕/音频抓取与白名单代理服务
@@ -338,7 +236,9 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 │   └── note-agent-stack.md                 # 详细部署、安全边界、IM 接入与运维手册
 ├── scripts/
 │   └── repository_audit.py                 # 敏感文件/密钥审计与文档断链检查
-├── docker-compose.yml                      # 全栈容器编排与网络隔离定义
+├── docker-compose.yml                      # 默认 Lite 编排
+├── docker-compose.full.yml                 # Full 编排与网络隔离
+├── compose.dev.yml                         # Lite 本地构建覆盖
 ├── .env.example                            # 环境变量配置模板
 ├── CONTRIBUTING.md                         # 贡献与本地验证指南
 ├── SECURITY.md                             # 安全模型与漏洞反馈说明
@@ -348,35 +248,6 @@ curl --fail-with-body http://127.0.0.1:8000/api/v1/jobs/JOB_ID \
 ```
 
 ---
-
-## 语音收录
-
-云端模式适用于 Lite 和 Full：配置 `ASR_BASE_URL`、`ASR_API_KEY` 和 `ASR_MODEL`，
-重启 Worker 后即可收录语音。
-HTTP 入口仍为 `POST /api/v1/ingest`，JSON 的 `audio` 字段是 WAV、Ogg 或 MP3 的原始 Base64，
-解码后不超过 5 MiB。每次一条，可带文字，不与图片或视频一起提交。AstrBot 私聊只接受
-已落地到其临时目录中的语音，插件不会自行下载远程音频。
-
-云端模式会将原始语音送至配置的服务。若启用了文本模型，转写结果会进入同一整理流程。
-笔记只保存转写文本，原音频在本地素材暂存区按 TTL 清理。
-未配置或转写失败不会写空笔记，可在控制台查看失败原因。
-
-Full 可在 `.env` 中设置 `ASR_MODE=local`，使用独立的离线语音服务。
-首次使用或更换 `WHISPER_MODEL_SIZE` 时先下载模型，然后启动语音服务：
-
-```bash
-docker compose --profile media build media
-docker compose --profile media run --rm --no-deps media python -m app.transcribe --prefetch
-docker compose --profile local-asr up -d --build agent-worker voice-media
-```
-
-可用 `docker compose --profile local-asr ps voice-media` 查看就绪状态。若显示
-`unhealthy`，用 `docker compose exec voice-media python -m app.transcribe --check-cache`
-检查本地缓存；退出码 `78` 表示模型配置无效或缓存缺失。就绪检查不运行模型推理。
-
-预下载需要联网，但不读取任何笔记音频。运行时语音服务只加入内部网络，模型缓存只读，
-本地服务或模型不可用时不会回退到云端。语音原件不出本地服务，
-但若配置了云端 `LLM_*`，转写文本仍可能发送给文本模型。此 profile 无需启用视频转写。
 
 ## 本地开发与测试
 

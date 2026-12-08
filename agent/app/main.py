@@ -10,25 +10,18 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from . import store
 from .contracts import Correction, capture_body, prepare, prepare_correction
 from .core.orchestrator import completed_documents
+from .full_config import FullConfigError, api_config
 from .stores.postgres_store import PostgresJobStore
 from .web import PRIVATE_HEADERS, console_routes, require_personal
 
 
-def secret(name, optional=False):
-    token = os.getenv(name, "")
-    if not token and optional:
-        return ""
-    if len(token) < 32 or any(not 33 <= ord(char) <= 126 for char in token):
-        raise RuntimeError(f"{name} must be an independent printable secret of at least 32 characters")
-    return token
-
-
 @asynccontextmanager
 async def lifespan(app):
-    app.state.token = secret("INTERNAL_API_TOKEN")
-    app.state.gateway_token = secret("GATEWAY_API_TOKEN", optional=True)
-    if app.state.token == app.state.gateway_token:
-        raise RuntimeError("Gateway and personal tokens must differ")
+    app.state.token, app.state.gateway_token = api_config()
+    try:
+        store.asset_spool()
+    except (OSError, RuntimeError):
+        raise FullConfigError("api", [("ASSET_SPOOL_PATH", "unavailable")]) from None
     async with (await store.connect()) as pool, store.redis_client() as redis:
         await store.initialize(pool)
         app.state.pool = pool
@@ -66,7 +59,8 @@ async def setup(request: Request, response: Response):
     require_personal(request, scope)
     response.headers.update(PRIVATE_HEADERS)
     return {"configured": bool(os.getenv("INTERNAL_API_TOKEN")),
-            "route": "full", "sink": os.getenv("NOTE_SINK", "siyuan"), "check_target": "postgres",
+            "route": "full", "sink": os.getenv("NOTE_SINK", "siyuan").strip().lower(),
+            "check_target": "postgres",
             "ai_enabled": bool(os.getenv("AI_BASE_URL") or os.getenv("LLM_BASE_URL")),
             "callback_ready": bool(os.getenv("ASTRBOT_CALLBACK_TOKEN"))}
 
