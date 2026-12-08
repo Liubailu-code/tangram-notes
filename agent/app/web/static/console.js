@@ -1,6 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+const THEME_KEY = "tangram-console-theme";
 const labels = {queued: "排队中", running: "处理中", succeeded: "已归档", failed: "失败"};
 const reasons = {
   semantic_split: "按主题自动拆分", merged_capture: "合并归档",
@@ -10,6 +11,58 @@ const reasons = {
 let session = null;
 let activeJob = null;
 let generation = 0;
+
+function readSavedTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    return saved === "dark" || saved === "light" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveTheme(theme) {
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    /* ignore restricted storage */
+  }
+}
+
+function systemTheme() {
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function applyTheme(theme) {
+  const isDark = theme === "dark";
+  document.documentElement.classList.toggle("dark", isDark);
+  document.documentElement.dataset.theme = theme;
+  const toggle = $("theme-toggle");
+  if (toggle) {
+    const label = isDark ? "切换到浅色模式" : "切换到深色模式";
+    toggle.setAttribute("aria-label", label);
+    toggle.title = label;
+  }
+}
+
+function initTheme() {
+  applyTheme(readSavedTheme() || systemTheme());
+  const toggle = $("theme-toggle");
+  if (toggle) {
+    toggle.addEventListener("click", () => {
+      const next = document.documentElement.classList.contains("dark") ? "light" : "dark";
+      saveTheme(next);
+      applyTheme(next);
+    });
+  }
+  if (window.matchMedia) {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (event) => {
+      if (!readSavedTheme()) applyTheme(event.matches ? "dark" : "light");
+    };
+    if (typeof media.addEventListener === "function") media.addEventListener("change", onChange);
+  }
+}
 
 function message(id, value = "", error = false) {
   const element = $(id);
@@ -25,9 +78,12 @@ function lock() {
   if ($("detail").open) $("detail").close();
   for (const id of ["results", "detail-fields", "documents"]) $(id).replaceChildren();
   for (const id of ["route", "setup-route", "sink", "vault-path", "ai-status", "callback-status", "target", "detail-title", "count"]) $(id).textContent = "";
-  for (const id of ["notice", "detail-result", "check-result"]) message(id);
+  for (const id of ["notice", "quick-result", "detail-result", "check-result"]) message(id);
+  $("quick-text").value = "";
+  $("quick-image").value = "";
   $("console").hidden = $("lock").hidden = $("route").hidden = true;
   $("unlock").hidden = false;
+  if ($("unlock-wrap")) $("unlock-wrap").hidden = false;
   $("token").value = "";
   $("token").focus();
 }
@@ -127,8 +183,8 @@ async function refresh() {
   }
 }
 
-function field(name, value) {
-  return [node("dt", name), node("dd", value ?? "—")];
+function field(name, value, className) {
+  return [node("dt", name), node("dd", value ?? "—", className)];
 }
 
 function renderDetail(job) {
@@ -136,7 +192,7 @@ function renderDetail(job) {
   const fields = [
     ...field("状态", labels[job.state] || job.state),
     ...field("收录时间", showDate(job.created_at)),
-    ...field("任务 ID", job.id),
+    ...field("任务 ID", job.id, "mono"),
     ...field("尝试次数", job.attempts),
   ];
   if (job.group_reason) fields.push(...field("分组结果", reasons[job.group_reason] || job.group_reason));
@@ -147,11 +203,18 @@ function renderDetail(job) {
   $("documents").replaceChildren(...job.documents.map((note) => {
     const item = node("li", note.title || "未命名笔记");
     item.append(node("span", note.path ? "/" + note.path : note.document_id, "sub"));
-    if (note.tags.length) item.append(node("span", note.tags.join("、"), "sub"));
+    if (note.tags.length) {
+      const tags = document.createElement("div");
+      tags.className = "tag-list";
+      tags.append(...note.tags.map((tag) => node("span", tag, "tag")));
+      item.append(tags);
+    }
     return item;
   }));
   $("no-documents").hidden = job.documents.length !== 0;
-  $("retry").hidden = job.state !== "failed";
+  const canRetry = job.state === "failed";
+  $("retry").hidden = !canRetry;
+  if ($("retry").parentElement) $("retry").parentElement.hidden = !canRetry;
 }
 
 async function openJob(id) {
@@ -174,6 +237,8 @@ function view(setup) {
   $("setup-tab").setAttribute("aria-pressed", String(setup));
 }
 
+initTheme();
+
 $("unlock").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = $("unlock").querySelector("button");
@@ -192,6 +257,7 @@ $("unlock").addEventListener("submit", async (event) => {
     $("callback-status").textContent = setup.callback_ready ? "已配置" : "未配置（仅控制台可用）";
     $("target").textContent = setup.check_target === "postgres" ? "PostgreSQL" : "笔记后端";
     $("unlock").hidden = true;
+    if ($("unlock-wrap")) $("unlock-wrap").hidden = true;
     $("console").hidden = $("route").hidden = $("lock").hidden = false;
     $("state").value = "";
     view(false);
@@ -211,6 +277,16 @@ $("jobs-tab").addEventListener("click", () => view(false));
 $("setup-tab").addEventListener("click", () => view(true));
 $("close").addEventListener("click", () => $("detail").close());
 $("detail").addEventListener("close", () => { activeJob = null; });
+$("detail").addEventListener("click", (event) => {
+  if (event.target === $("detail")) $("detail").close();
+});
+
+$("quick-text").addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    event.preventDefault();
+    $("quick-capture").requestSubmit();
+  }
+});
 
 $("quick-capture").addEventListener("submit", async (event) => {
   event.preventDefault();

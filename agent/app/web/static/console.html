@@ -1,6 +1,7 @@
 <!doctype html>
 <!--
-  Refresh icon: Lucide, copyright (c) 2026 Lucide Icons and Contributors.
+  UI icons (Refresh, Sun, Moon, Lock, ChevronDown, Upload, Sparkles):
+  Lucide, copyright (c) 2026 Lucide Icons and Contributors.
   Permission to use, copy, modify, and/or distribute this software for any
   purpose with or without fee is hereby granted, provided that the above
   copyright notice and this permission notice appear in all copies.
@@ -26,8 +27,7 @@
   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-  SOFTWARE.
+  OUT OF OR IN CONNECTION WITH THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 -->
 <html lang="zh-CN">
 <head>
@@ -41,94 +41,183 @@
 <body>
   <header class="top">
     <div class="frame top-inner">
-      <div class="brand"><img src="/console-assets/mark.svg" alt="" width="32" height="32">Tangram Notes</div>
-      <button id="lock" type="button" hidden>锁定</button>
+      <div class="brand-group">
+        <div class="brand">
+          <img src="/console-assets/mark.svg" alt="" width="28" height="28">
+          <span>Tangram Notes</span>
+        </div>
+        <span id="route" class="route-pill" hidden></span>
+      </div>
+      <div class="top-actions">
+        <button id="theme-toggle" type="button" class="btn btn-ghost btn-icon" aria-label="切换明暗主题" title="切换明暗主题">
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+        </button>
+        <button id="lock" type="button" class="btn btn-outline btn-sm" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          <span>锁定</span>
+        </button>
+      </div>
     </div>
   </header>
-  <main class="frame">
+
+  <main class="frame main-content">
     <div class="page-head">
-      <h1>收录控制台</h1>
-      <div id="route" class="route" hidden></div>
-    </div>
-    <form id="unlock" class="unlock" autocomplete="off" method="post">
-      <label for="token">个人访问令牌</label>
-      <div class="form-line">
-        <input id="token" type="password" required autocomplete="off" spellcheck="false">
-        <button type="submit" class="primary">解锁</button>
+      <div class="page-head-copy">
+        <h1 class="title-gradient">收录控制台</h1>
+        <p class="page-desc">低摩擦碎片化知识收录管理、快速试录与本地连通性诊断</p>
       </div>
-    </form>
+    </div>
+
     <p id="notice" class="notice" role="status" hidden></p>
-    <section id="console" hidden>
-      <nav class="tabs" aria-label="控制台视图">
-        <button type="button" id="jobs-tab" aria-pressed="true">收录任务</button>
-        <button type="button" id="setup-tab" aria-pressed="false">连接检查</button>
-      </nav>
-      <section id="jobs" aria-labelledby="jobs-tab">
-        <section class="quick" aria-labelledby="quick-title">
-          <div class="quick-head">
-            <h2 id="quick-title">快速测试收录</h2>
-            <span class="secondary">不需要 IM 配置</span>
-          </div>
-          <form id="quick-capture" class="quick-form">
-            <label for="quick-text">文字或链接</label>
-            <textarea id="quick-text" rows="3" maxlength="20000" placeholder="粘贴一段文字、链接，或添加截图"></textarea>
-            <div class="quick-actions">
-              <input id="quick-image" type="file" accept="image/jpeg,image/png,image/webp">
-              <button type="submit" class="primary">提交测试</button>
-            </div>
-          </form>
-          <p id="quick-result" class="notice" role="status" hidden></p>
-        </section>
-        <div class="tools">
-          <div id="count" class="secondary" role="status"></div>
-          <div class="controls">
-            <select id="state" aria-label="按状态筛选">
-              <option value="">全部状态</option>
-              <option value="queued">排队中</option>
-              <option value="running">处理中</option>
-              <option value="succeeded">已归档</option>
-              <option value="failed">失败</option>
-            </select>
-            <button id="refresh" type="button" class="icon" aria-label="刷新" title="刷新">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>
-              </svg>
-            </button>
+
+    <section id="unlock-wrap" class="unlock-wrap">
+      <form id="unlock" class="card card-glow unlock" autocomplete="off" method="post">
+        <div class="card-head">
+          <h2>身份验证</h2>
+          <p class="secondary">请输入个人访问令牌（INTERNAL_API_TOKEN）以解锁本地控制台。</p>
+        </div>
+        <div class="card-body">
+          <label for="token">个人访问令牌</label>
+          <div class="form-line">
+            <input id="token" type="password" required autocomplete="off" spellcheck="false" placeholder="粘贴访问令牌…">
+            <button type="submit" class="btn btn-primary">解锁</button>
           </div>
         </div>
-        <table>
-          <thead><tr><th scope="col">任务</th><th scope="col">状态</th><th scope="col" class="time">收录时间</th></tr></thead>
-          <tbody id="results"></tbody>
-        </table>
-        <p id="empty" class="empty" hidden>没有符合条件的任务</p>
+      </form>
+    </section>
+
+    <section id="console" class="console-shell" hidden>
+      <div class="console-bar">
+        <nav class="tabs" aria-label="控制台视图">
+          <button type="button" id="jobs-tab" class="tab-trigger" aria-pressed="true">收录任务</button>
+          <button type="button" id="setup-tab" class="tab-trigger" aria-pressed="false">连接检查</button>
+        </nav>
+      </div>
+
+      <section id="jobs" class="view-panel" aria-labelledby="jobs-tab">
+        <section class="card card-glow quick" aria-labelledby="quick-title">
+          <div class="card-head quick-head">
+            <div>
+              <h2 id="quick-title">快速测试收录</h2>
+              <p class="secondary">直接向本地流水线提交文本、链接或截图，验证归档效果</p>
+            </div>
+            <span class="pill-tag">免 IM 配置</span>
+          </div>
+          <div class="card-body">
+            <form id="quick-capture" class="quick-form">
+              <label for="quick-text">文字或链接</label>
+              <textarea id="quick-text" rows="3" maxlength="20000" placeholder="粘贴一段文字、链接，或添加截图（支持 Ctrl + Enter 提交）"></textarea>
+              <div class="quick-actions">
+                <div class="file-picker">
+                  <input id="quick-image" type="file" accept="image/jpeg,image/png,image/webp">
+                </div>
+                <button type="submit" class="btn btn-primary">提交测试</button>
+              </div>
+            </form>
+            <p id="quick-result" class="notice" role="status" hidden></p>
+          </div>
+        </section>
+
+        <section class="card table-card" aria-label="收录任务列表">
+          <div class="tools">
+            <div class="tools-meta">
+              <h2 class="table-title">最近任务</h2>
+              <span id="count" class="count-pill" role="status"></span>
+            </div>
+            <div class="controls">
+              <div class="select-wrap">
+                <select id="state" aria-label="按状态筛选">
+                  <option value="">全部状态</option>
+                  <option value="queued">排队中</option>
+                  <option value="running">处理中</option>
+                  <option value="succeeded">已归档</option>
+                  <option value="failed">失败</option>
+                </select>
+                <svg class="select-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+              </div>
+              <button id="refresh" type="button" class="btn btn-outline btn-icon" aria-label="刷新" title="刷新">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">任务</th>
+                  <th scope="col">状态</th>
+                  <th scope="col" class="time">收录时间</th>
+                </tr>
+              </thead>
+              <tbody id="results"></tbody>
+            </table>
+            <p id="empty" class="empty" hidden>没有符合条件的任务</p>
+          </div>
+        </section>
       </section>
-      <section id="setup" aria-labelledby="setup-tab" hidden>
-        <dl class="fields">
-          <dt>部署路线</dt><dd id="setup-route"></dd>
-          <dt>笔记后端</dt><dd id="sink"></dd>
-          <dt>笔记目录</dt><dd id="vault-path"></dd>
-          <dt>AI 整理</dt><dd id="ai-status"></dd>
-          <dt>IM 回调</dt><dd id="callback-status"></dd>
-          <dt>检查目标</dt><dd id="target"></dd>
-        </dl>
-        <button id="check" type="button" class="primary">检查连接</button>
-        <p id="check-result" class="notice" role="status" hidden></p>
+
+      <section id="setup" class="view-panel" aria-labelledby="setup-tab" hidden>
+        <section class="card setup-card">
+          <div class="card-head">
+            <h2>运行配置与连通性</h2>
+            <p class="secondary">检查当前部署路线、笔记后端、AI 状态与存储连接</p>
+          </div>
+          <div class="card-body">
+            <dl class="fields">
+              <dt>部署路线</dt><dd id="setup-route"></dd>
+              <dt>笔记后端</dt><dd id="sink"></dd>
+              <dt>笔记目录</dt><dd id="vault-path" class="mono"></dd>
+              <dt>AI 整理</dt><dd id="ai-status"></dd>
+              <dt>IM 回调</dt><dd id="callback-status"></dd>
+              <dt>检查目标</dt><dd id="target"></dd>
+            </dl>
+            <div class="setup-actions">
+              <button id="check" type="button" class="btn btn-primary">检查连接</button>
+            </div>
+            <p id="check-result" class="notice" role="status" hidden></p>
+          </div>
+        </section>
       </section>
     </section>
   </main>
+
   <dialog id="detail" aria-labelledby="detail-title">
-    <div class="dialog-head">
-      <h2 id="detail-title">任务详情</h2>
-      <button id="close" type="button" class="icon" aria-label="关闭" title="关闭">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-      </button>
+    <div class="dialog-inner">
+      <div class="dialog-head">
+        <div class="dialog-head-copy">
+          <h2 id="detail-title">任务详情</h2>
+          <p class="secondary">查看处理状态、元数据与已归档的笔记条目</p>
+        </div>
+        <button id="close" type="button" class="btn btn-ghost btn-icon" aria-label="关闭" title="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <dl id="detail-fields" class="fields fields-compact"></dl>
+        <div class="dialog-section">
+          <h3>归档笔记</h3>
+          <ol id="documents" class="doc-list"></ol>
+          <p id="no-documents" class="empty-inline" hidden>暂无归档笔记</p>
+        </div>
+        <p id="detail-result" class="notice" role="status" hidden></p>
+      </div>
+      <footer class="dialog-foot">
+        <button id="retry" type="button" class="btn btn-primary" hidden>重试任务</button>
+      </footer>
     </div>
-    <dl id="detail-fields" class="fields"></dl>
-    <h3>归档笔记</h3>
-    <ol id="documents"></ol>
-    <p id="no-documents" hidden>暂无归档笔记</p>
-    <footer><button id="retry" type="button" class="primary" hidden>重试任务</button></footer>
-    <p id="detail-result" class="notice" role="status" hidden></p>
   </dialog>
 </body>
 </html>
