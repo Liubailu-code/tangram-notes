@@ -188,6 +188,37 @@
               <button id="check" type="button" class="btn btn-primary">检查连接</button>
             </div>
             <p id="check-result" class="notice" role="status" hidden></p>
+            <form id="settings-form" class="settings-form" hidden>
+              <h3>本机配置</h3>
+              <label for="setting-sink">笔记后端</label>
+              <select id="setting-sink"><option value="markdown_vault">Markdown / Obsidian</option><option value="joplin">Joplin</option><option value="memos">Memos</option><option value="siyuan">思源笔记</option></select>
+              <label for="setting-vault">Markdown 目录</label>
+              <input id="setting-vault" type="text" autocomplete="off">
+              <label for="setting-ai-url">AI Base URL</label>
+              <input id="setting-ai-url" type="url" autocomplete="off" placeholder="可留空，例如 https://api.deepseek.com">
+              <label for="setting-ai-key">AI API Key</label>
+              <input id="setting-ai-key" type="password" autocomplete="new-password" placeholder="留空表示保持原值">
+              <label for="setting-ai-model">AI 模型</label>
+              <input id="setting-ai-model" type="text" autocomplete="off" placeholder="例如 deepseek-chat">
+              <label for="setting-siyuan-url">思源地址</label>
+              <input id="setting-siyuan-url" type="url" autocomplete="off" placeholder="本机思源例如 http://127.0.0.1:6806">
+              <label for="setting-siyuan-token">思源 API Token</label>
+              <input id="setting-siyuan-token" type="password" autocomplete="new-password" placeholder="留空表示保持原值">
+              <label for="setting-siyuan-notebook">思源笔记本 ID</label>
+              <input id="setting-siyuan-notebook" type="text" autocomplete="off">
+              <label for="setting-joplin-url">Joplin 地址</label>
+              <input id="setting-joplin-url" type="url" autocomplete="off">
+              <label for="setting-joplin-token">Joplin API Token</label>
+              <input id="setting-joplin-token" type="password" autocomplete="new-password" placeholder="留空表示保持原值">
+              <label for="setting-joplin-notebook">Joplin 笔记本 ID</label>
+              <input id="setting-joplin-notebook" type="text" autocomplete="off">
+              <label for="setting-memos-url">Memos 地址</label>
+              <input id="setting-memos-url" type="url" autocomplete="off">
+              <label for="setting-memos-token">Memos API Token</label>
+              <input id="setting-memos-token" type="password" autocomplete="new-password" placeholder="留空表示保持原值">
+              <button type="submit" class="btn btn-primary">保存配置</button>
+              <p id="settings-result" class="notice" role="status" hidden></p>
+            </form>
           </div>
         </section>
       </section>

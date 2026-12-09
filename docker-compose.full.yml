@@ -66,6 +66,7 @@ services:
       ASTRBOT_DASHBOARD_INITIAL_PASSWORD: ${ASTRBOT_INIT_PASSWORD:-}
       GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-}
       ASTRBOT_CALLBACK_TOKEN: ${ASTRBOT_CALLBACK_TOKEN:-}
+      AGENT_API_BASE_URL: ${AGENT_API_BASE_URL:-http://agent-api:8000}
       ASTRBOT_ALLOWED_SENDERS: ${ASTRBOT_ALLOWED_SENDERS:-}
       ASTRBOT_DIRECT_CAPTURE: ${ASTRBOT_DIRECT_CAPTURE:-1}
     ports: ["127.0.0.1:6185:6185"]
@@ -81,10 +82,12 @@ services:
     environment:
       <<: *store-env
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN}
+      CONSOLE_AUTH_MODE: ${CONSOLE_AUTH_MODE:-token}
       GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-}
       ASSET_SPOOL_PATH: /data/agent/spool
       NOTE_SINK: ${NOTE_SINK:-siyuan}
       ASSET_TTL_SECONDS: ${ASSET_TTL_SECONDS:-172800}
+      ASTRBOT_CALLBACK_URL: ${ASTRBOT_CALLBACK_URL:-http://astrbot:8129/note-capture/result}
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_started}

@@ -15,8 +15,9 @@ if (-not (Test-Path -LiteralPath '.env')) { Copy-Item -LiteralPath $template -De
 
 function New-Secret {
     $bytes = New-Object byte[] 24
-    [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-    return ([Convert]::ToHexString($bytes)).ToLowerInvariant()
+    $generator = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $generator.GetBytes($bytes) } finally { $generator.Dispose() }
+    return ([BitConverter]::ToString($bytes).Replace('-', '')).ToLowerInvariant()
 }
 function Set-EnvValue([string]$Name, [string]$Value) {
     $lines = @(Get-Content -LiteralPath '.env')
@@ -25,7 +26,7 @@ function Set-EnvValue([string]$Name, [string]$Value) {
         if ($_ -match "^$Name=") { $found = $true; "$Name=$Value" } else { $_ }
     }
     if (-not $found) { $lines += "$Name=$Value" }
-    Set-Content -LiteralPath '.env' -Value $lines -Encoding utf8NoBOM
+    Set-Content -LiteralPath '.env' -Value $lines -Encoding UTF8
 }
 function Get-EnvValue([string]$Name) {
     $line = Get-Content -LiteralPath '.env' | Where-Object { $_ -like "$Name=*" } | Select-Object -Last 1
@@ -48,7 +49,7 @@ if ($Route -eq 'lite') {
         $aiUrl = Read-Host 'AI base URL (blank keeps the current setting)'
         if ($aiUrl) {
             Set-EnvValue 'AI_BASE_URL' $aiUrl
-            Set-EnvValue 'AI_API_KEY' (Read-Host 'AI API key' -MaskInput)
+            Set-EnvValue 'AI_API_KEY' (Read-Host 'AI API key')
             Set-EnvValue 'AI_MODEL' (Read-Host 'AI model')
         }
     }

@@ -51,6 +51,7 @@ class NoteCapture(Star):
         super().__init__(context)
         self.gateway = os.getenv("GATEWAY_API_TOKEN", "")
         self.callback = os.getenv("ASTRBOT_CALLBACK_TOKEN", "")
+        self.agent_api = (os.getenv("AGENT_API_BASE_URL") or "http://agent-api:8000").rstrip("/")
         self.direct_capture = os.getenv("ASTRBOT_DIRECT_CAPTURE", "1") != "0"
         self.state_path = Path(os.getenv("ASTRBOT_STATE_PATH", "/AstrBot/data/note_capture_state.json"))
         self.pair_code = f"{secrets.randbelow(1_000_000):06d}"
@@ -208,7 +209,7 @@ class NoteCapture(Star):
                 async with asyncio.timeout(8):
                     if command_name == "status":
                         async with self.session.get(
-                                f"http://agent-api:8000/api/v1/jobs/{job_id}",
+                                f"{self.agent_api}/api/v1/jobs/{job_id}",
                                 headers={"X-Internal-Token": self.gateway}) as response:
                             response.raise_for_status()
                             status = await response.json()
@@ -225,7 +226,7 @@ class NoteCapture(Star):
                         yield event.plain_result(message)
                     else:
                         async with self.session.post(
-                                f"http://agent-api:8000/api/v1/jobs/{job_id}/command",
+                                f"{self.agent_api}/api/v1/jobs/{job_id}/command",
                                 headers={"X-Internal-Token": self.gateway},
                                 json={"command": command_name, "path": path,
                                       "note_index": note_index, "reply_to": origin}) as response:
@@ -276,7 +277,7 @@ class NoteCapture(Star):
             return
         try:
             async with self.session.post(
-                "http://agent-api:8000/api/v1/ingest", allow_redirects=False,
+                f"{self.agent_api}/api/v1/ingest", allow_redirects=False,
                 headers={"X-Internal-Token": self.gateway},
                 json={"text": text, "images": images, "reply_to": origin, **({"audio": audio} if audio else {})},
             ) as response:

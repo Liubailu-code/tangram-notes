@@ -19,7 +19,8 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         self.store = SQLiteJobStore(Path(directory.name) / "console.sqlite3")
         self.addAsyncCleanup(self.store.close)
         await self.store.initialize()
-        config = patch.dict("os.environ", {"INTERNAL_API_TOKEN": "p" * 40, "GATEWAY_API_TOKEN": "g" * 40})
+        config = patch.dict("os.environ", {"INTERNAL_API_TOKEN": "p" * 40, "GATEWAY_API_TOKEN": "g" * 40,
+                                           "CONSOLE_AUTH_MODE": "token"})
         config.start()
         self.addCleanup(config.stop)
         runtime = patch.object(lite_app.runtime, "store", self.store)

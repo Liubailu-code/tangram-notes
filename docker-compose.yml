@@ -15,8 +15,10 @@ services:
     ports: ["127.0.0.1:8000:8000"]
     environment:
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-}
+      CONSOLE_AUTH_MODE: ${CONSOLE_AUTH_MODE:-token}
       GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-}
       ASTRBOT_CALLBACK_TOKEN: ${ASTRBOT_CALLBACK_TOKEN:-}
+      ASTRBOT_CALLBACK_URL: ${ASTRBOT_CALLBACK_URL:-http://astrbot:8129/note-capture/result}
       NOTE_SINK: ${NOTE_SINK:-markdown_vault}
       AI_BASE_URL: ${AI_BASE_URL:-}
       AI_API_KEY: ${AI_API_KEY:-}
@@ -44,6 +46,7 @@ services:
       ASR_BASE_URL: ${ASR_BASE_URL:-}
       ASR_API_KEY: ${ASR_API_KEY:-}
       ASR_MODEL: ${ASR_MODEL:-}
+      CONFIG_FILE: /data/.env
     volumes:
       - ./data/agent-lite:/data
       - ${MARKDOWN_VAULT_HOST_PATH:-./data/vault}:/notes
@@ -59,9 +62,13 @@ services:
   astrbot:
     image: ${ASTRBOT_IMAGE:-soulter/astrbot:v4.30.3}
     profiles: [im]
+    ports: ["127.0.0.1:6185:6185"]
     restart: unless-stopped
     environment:
+      DASHBOARD_PORT: "6185"
+      DASHBOARD_HOST: 0.0.0.0
       GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-}
+      AGENT_API_BASE_URL: ${AGENT_API_BASE_URL:-http://note-agent:8000}
       ASTRBOT_CALLBACK_TOKEN: ${ASTRBOT_CALLBACK_TOKEN:-}
       ASTRBOT_ALLOWED_SENDERS: ${ASTRBOT_ALLOWED_SENDERS:-}
       ASTRBOT_DIRECT_CAPTURE: ${ASTRBOT_DIRECT_CAPTURE:-1}

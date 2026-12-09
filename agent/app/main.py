@@ -6,6 +6,7 @@ from uuid import UUID
 
 import asyncpg
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import RedirectResponse
 
 from . import store
 from .contracts import Correction, capture_body, prepare, prepare_correction
@@ -30,6 +31,11 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.get("/", include_in_schema=False)
+async def home():
+    return RedirectResponse("/console", status_code=307)
 
 
 def scope(request: Request):

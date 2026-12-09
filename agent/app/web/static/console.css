@@ -1100,6 +1100,27 @@ tbody tr:last-child td {
   gap: 10px;
 }
 
+.settings-form {
+  display: grid;
+  gap: .55rem;
+  margin-top: 1.5rem;
+  max-width: 42rem;
+}
+
+.settings-form h3 {
+  margin: 0 0 .25rem;
+}
+
+.settings-form input,
+.settings-form select {
+  min-height: 2.4rem;
+  border: 1px solid var(--border);
+  border-radius: .55rem;
+  background: var(--card);
+  color: var(--foreground);
+  padding: .45rem .65rem;
+}
+
 /* Dialog (shadcn Dialog Modal) */
 dialog {
   width: min(620px, calc(100% - 32px));

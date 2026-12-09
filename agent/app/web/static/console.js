@@ -11,6 +11,7 @@ const reasons = {
 let session = null;
 let activeJob = null;
 let generation = 0;
+let currentSetup = null;
 
 function readSavedTheme() {
   try {
@@ -72,6 +73,7 @@ function message(id, value = "", error = false) {
 }
 
 function lock() {
+  if (currentSetup?.auth_mode === "local") return;
   session?.controller.abort();
   session = null;
   activeJob = null;
@@ -237,6 +239,36 @@ function view(setup) {
   $("setup-tab").setAttribute("aria-pressed", String(setup));
 }
 
+function showConsole(setup, keepView = false) {
+  currentSetup = setup;
+  $("route").textContent = $("setup-route").textContent = setup.route === "full" ? "Full" : "Lite";
+  $("sink").textContent = {markdown_vault: "Markdown Vault", siyuan: "思源笔记", joplin: "Joplin", memos: "Memos"}[setup.sink] || setup.sink;
+  $("vault-path").textContent = setup.vault_path || "由远端笔记后端管理";
+  $("ai-status").textContent = setup.ai_enabled ? "已启用" : "未启用（仍可无 AI 归档）";
+  $("callback-status").textContent = setup.callback_ready ? "已配置" : "未配置（仅控制台可用）";
+  $("target").textContent = setup.check_target === "postgres" ? "PostgreSQL" : "笔记后端";
+  const values = setup.settings || {};
+  $("setting-sink").value = values.note_sink || setup.sink || "markdown_vault";
+  $("setting-vault").value = values.vault_path || setup.vault_path || "data/vault";
+  $("setting-ai-url").value = values.ai_base_url || "";
+  $("setting-ai-key").value = "";
+  $("setting-ai-model").value = values.ai_model || "";
+  $("setting-siyuan-url").value = values.siyuan_base_url || "";
+  $("setting-siyuan-token").value = "";
+  $("setting-siyuan-notebook").value = values.siyuan_default_notebook_id || "";
+  $("setting-joplin-url").value = values.joplin_base_url || "http://127.0.0.1:41184";
+  $("setting-joplin-token").value = "";
+  $("setting-joplin-notebook").value = values.joplin_notebook_id || "";
+  $("setting-memos-url").value = values.memos_base_url || "";
+  $("setting-memos-token").value = "";
+  $("unlock").hidden = true;
+  if ($("unlock-wrap")) $("unlock-wrap").hidden = true;
+  $("console").hidden = $("route").hidden = false;
+  $("lock").hidden = setup.auth_mode === "local";
+  $("settings-form").hidden = setup.route === "full";
+  if (!keepView) view(false);
+}
+
 initTheme();
 
 $("unlock").addEventListener("submit", async (event) => {
@@ -250,17 +282,8 @@ $("unlock").addEventListener("submit", async (event) => {
   $("token").value = "";
   try {
     const setup = await request("/setup");
-    $("route").textContent = $("setup-route").textContent = setup.route === "full" ? "Full" : "Lite";
-    $("sink").textContent = {markdown_vault: "Markdown Vault", siyuan: "思源笔记"}[setup.sink] || setup.sink;
-    $("vault-path").textContent = setup.vault_path || "由远端笔记后端管理";
-    $("ai-status").textContent = setup.ai_enabled ? "已启用" : "未启用（仍可无 AI 归档）";
-    $("callback-status").textContent = setup.callback_ready ? "已配置" : "未配置（仅控制台可用）";
-    $("target").textContent = setup.check_target === "postgres" ? "PostgreSQL" : "笔记后端";
-    $("unlock").hidden = true;
-    if ($("unlock-wrap")) $("unlock-wrap").hidden = true;
-    $("console").hidden = $("route").hidden = $("lock").hidden = false;
+    showConsole(setup);
     $("state").value = "";
-    view(false);
     await refresh();
   } catch (error) {
     if (error.name !== "AbortError") {
@@ -319,6 +342,51 @@ $("check").addEventListener("click", async () => {
     if (error.name !== "AbortError") message("check-result", "连接检查未通过", true);
   } finally { $("check").disabled = false; }
 });
+
+$("settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("button[type=submit]");
+  button.disabled = true;
+  message("settings-result", "正在保存…");
+  try {
+    const result = await request("/setup/config", "POST", {
+      note_sink: $("setting-sink").value,
+      vault_path: $("setting-vault").value.trim(),
+      ai_base_url: $("setting-ai-url").value.trim(),
+      ai_api_key: $("setting-ai-key").value,
+      ai_model: $("setting-ai-model").value.trim(),
+      siyuan_base_url: $("setting-siyuan-url").value.trim(),
+      siyuan_api_token: $("setting-siyuan-token").value,
+      siyuan_default_notebook_id: $("setting-siyuan-notebook").value.trim(),
+      joplin_base_url: $("setting-joplin-url").value.trim(),
+      joplin_api_token: $("setting-joplin-token").value,
+      joplin_notebook_id: $("setting-joplin-notebook").value.trim(),
+      memos_base_url: $("setting-memos-url").value.trim(),
+      memos_api_token: $("setting-memos-token").value,
+    });
+    showConsole({route: "lite", auth_mode: currentSetup?.auth_mode || "local", sink: result.settings.note_sink,
+      vault_path: result.settings.vault_path, ai_enabled: Boolean(result.settings.ai_base_url),
+      callback_ready: Boolean(currentSetup?.callback_ready), check_target: "sink", settings: result.settings}, true);
+    message("settings-result", "配置已保存，后续任务会使用新设置。");
+  } catch (error) {
+    if (error.name !== "AbortError") message("settings-result", error.message, true);
+  } finally { button.disabled = false; }
+});
+
+async function bootstrapLocal() {
+  try {
+    const response = await fetch("/setup", {cache: "no-store", redirect: "error"});
+    if (!response.ok) return;
+    const setup = await response.json();
+    if (setup.auth_mode === "local") {
+      session = {token: "", controller: new AbortController()};
+      showConsole(setup);
+      await refresh();
+    }
+  } catch { /* token mode keeps the unlock form */ }
+}
+
+bootstrapLocal();
 
 $("retry").addEventListener("click", async () => {
   const id = activeJob;

@@ -1,310 +1,183 @@
 <div align="center">
 
-# Tangram Notes（Note Agent Stack）
+# Tangram Notes
 
-**面向短视频与信息流时代的低摩擦碎片化知识自动收录系统**
+**随手丢进去的文字、截图和链接，自动整理成你的本地笔记。**
 
-*发给常用聊天软件，或点一下快捷指令 —— 剩下的去重、转存、转写、识图、摘要与归档，全部自动完成。*
+免 Docker 也能直接用 Python 跑起来，任务存在本地 SQLite，笔记落到你的 Markdown / Obsidian 目录；需要时再按需接入 AI、思源笔记、Joplin、Memos 或聊天机器人。
 
 [![CI](https://github.com/Liubailu-code/tangram-notes/actions/workflows/ci.yml/badge.svg)](https://github.com/Liubailu-code/tangram-notes/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](agent/requirements.txt)
-[![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
-[![SiYuan Note](https://img.shields.io/badge/Sink-SiYuan%20Note-D23F31)](https://b3log.org/siyuan/)
 
-[项目初衷](#为什么做这个项目) · [核心特性](#核心特性) · [系统架构](#系统架构) · [快速开始](#双路线部署) · [使用方式](#使用方式) · [配置说明](#环境变量配置) · [部署手册](docs/note-agent-stack.md)
+[为什么做它](#为什么做-tangram-notes) · [核心体验](#核心体验) · [快速开始](#快速开始) · [AI 与收录入口](#ai-配置与收录入口) · [部署手册](docs/note-agent-stack.md)
 
 </div>
 
 ---
 
-## 双路线部署
+## 为什么做 Tangram Notes
 
-| 路线 | 适用场景 | 启动命令 |
+平时刷到一条好用的 Prompt、一篇技术帖、一段干货视频，或者一张想留着复盘的截图，我们大多习惯顺手转发给“文件传输助手”或丢进相册收藏夹——结果过几天就再也想不起来翻。可真要切到笔记软件里新建文档、上传图片、写摘要、打标签，又太打断当下的节奏。
+
+Tangram Notes 想解决的就是这层记录摩擦：**你只管随手发出去，剩下的去重、存图、识图整理和归档，交给后台悄悄完成。**
+
+---
+
+## 核心体验
+
+- **先跑起来，再按需折腾**：本机装好 Python 3.12 就能直接运行，不需要先配 PostgreSQL、Redis 或 Docker；后续想长期挂在服务器或 NAS 上，也随时可以切到 Docker Lite 或 Full 方案。
+- **笔记留在你自己手里**：默认直接写成标准 Markdown 文件，把目录指到你的 Obsidian 或 Logseq 库就能无缝衔接；同样支持接入 **思源笔记**、**Joplin** 与 **Memos**。
+- **多种顺手的收录入口**：既可以在浏览器控制台直接贴文字、传截图试录，也能用手机快捷指令 / Webhook 调用 HTTP 接口，或配合 AstrBot 在飞书、企业微信、QQ 私聊里直接发送（连发多张截图还能自动合并或按主题拆分）。
+- **AI 可选，不配也能好好用**：接上任意 OpenAI 兼容模型（DeepSeek、OpenAI、硅基流动或本地 Ollama）就能自动起标题、提炼摘要、识图与打标签；暂时不配 AI 时，也会把原文、链接和截图规规整整存进收件箱。
+- **任务落盘不丢件**：每条收录都会先写入本地 SQLite（Full 模式为 PostgreSQL），自动去重，失败后可以在控制台查看原因并一键重试。
+
+---
+
+## 快速开始
+
+先按你的使用习惯选一种方式：
+
+| 方式 | 适合谁 | 核心特点 |
 | --- | --- | --- |
-| [Lite：个人快速上手](#lite个人快速上手)（默认） | SQLite + 本地 Markdown 库，可直接接入 Obsidian 或 Logseq | `docker compose up -d` |
-| [Full：专业自托管](docs/note-agent-stack.md) | 独立 PostgreSQL、Redis 和思源，服务分网部署 | `docker compose -f deploy/compose.full.yml up -d` |
+| **[本机直接运行](#方式一本机直接运行免-docker推荐)**（推荐） | 个人日常体验、Obsidian / 本地 Markdown 用户 | 免 Docker，2 分钟跑通，浏览器本机免密进控制台 |
+| **[Docker Lite](#方式二docker-lite轻量容器)** | 习惯容器管理，或想一起拉起聊天机器人 | 单容器 SQLite 架构，可选 `--profile im` 启 AstrBot |
+| **[Full 自托管](docs/note-agent-stack.md)** | 服务器 / NAS 长期运行、强隐私隔离 | PostgreSQL + Redis + 思源笔记 + 媒体/离线语音转写 |
 
-### Lite：个人快速上手
+### 方式一：本机直接运行（免 Docker，推荐）
 
-安装 Docker 与 Compose v2.20.0 或更新版本，在仓库根目录运行：
+需要 **Python 3.12**。在仓库根目录依次执行：
+
+**Windows（PowerShell）：**
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r agent\requirements.txt
+.venv\Scripts\python scripts\configure.py
+.venv\Scripts\python scripts\run_local.py
+```
+
+**macOS / Linux：**
 
 ```bash
-bash scripts/setup.sh lite
+python3 -m venv .venv
+.venv/bin/python -m pip install -r agent/requirements.txt
+.venv/bin/python scripts/configure.py
+.venv/bin/python scripts/run_local.py
+```
+
+配置向导 `configure.py` 会带你选好笔记目录和 AI（AI 可以直接回车跳过），生成本地 `.env` 并默认开启**本机免密控制台**。
+
+服务启动后，浏览器打开 [http://127.0.0.1:8000/](http://127.0.0.1:8000/)：
+1. 在首页「快速测试收录」里随便贴一段文字或选一张截图点提交；
+2. 等状态变成「已归档」，就可以在 `data/vault/Inbox`（或你指定的 Obsidian 目录）里看到整理好的 Markdown 笔记。
+
+> **随时调整配置**：之后想切换笔记后端、改目录或补填 AI Key，既可以直接在控制台的「连接检查 → 本机配置」里修改保存（对后续新任务立即生效），也可以重新运行 `scripts/configure.py`。如果只想补齐缺失的本机密钥而不改动已有 AI 配置，运行 `python scripts/configure.py --non-interactive` 即可。
+
+### 方式二：Docker Lite（轻量容器）
+
+如果电脑上已经装了 Docker 和 Compose v2，可以用同一套轻量化应用跑在容器里：
+
+```bash
+python scripts/configure.py
 docker compose up -d
 ```
 
-Windows 使用 PowerShell 7.2 或更新版本运行 `pwsh -File scripts/setup.ps1 -Route lite`，再执行同样的 Compose 命令。
+启动后访问 [http://127.0.0.1:8000/](http://127.0.0.1:8000/)（容器模式下控制台使用 `.env` 里的 `INTERNAL_API_TOKEN` 解锁）。需要同时开启聊天机器人时，加上 `im` profile：
 
-打开[本地控制台](http://127.0.0.1:8000/console)，用 `.env` 中的 `INTERNAL_API_TOKEN` 解锁，在「快速测试收录」提交一段文字或一张截图。状态变为「已归档」后，在所选笔记库的 `Inbox`（默认 `./data/vault/Inbox`）查看 Markdown 笔记。试录不需要 IM 或 AI。
+```bash
+docker compose --profile im up -d
+```
 
-Lite 默认从 GHCR 拉取 `linux/amd64` 或 `linux/arm64` 镜像。安装旧版本或固定镜像时可设置 `NOTE_AGENT_IMAGE`。若镜像尚未发布或无法拉取，可从当前源码构建：
+AstrBot 管理面板位于 [http://127.0.0.1:6185](http://127.0.0.1:6185)。如果暂时拉取不到预构建镜像，也可以从本地源码构建启动：
 
 ```bash
 docker compose -f docker-compose.yml -f compose.dev.yml up -d --build
 ```
 
-选择已有笔记服务或语音收录，请参阅 [Joplin](docs/integrations/joplin.md)、[Memos](docs/integrations/memos.md)、[语音收录](docs/integrations/voice.md)及[思源部署](docs/note-agent-stack.md)。
+### 方式三：Full 自托管（服务器 / NAS）
 
-> **已有 Full 部署**：以后运行 Full 的 `up`、`logs`、`down` 时都加上 `-f deploy/compose.full.yml`。数据不迁移；默认项目名与挂载路径不变。Lite 与 Full 都使用回环端口 `8000`，不要直接同时启动。
-
-> **镜像维护者**：首次发布后，检查 GHCR 包的可见性；[新包默认私有](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)，设为公开后其他用户才能匿名拉取。
-
-## 为什么做这个项目
-
-在短视频与信息流时代，高价值的知识越来越碎片化——刷到一条惊艳的 Prompt、一个实用的开源项目、一段干货满满的讲解视频，或是一张值得复盘的观点长图。大多数时候，我们习惯顺手截张图、点个收藏，结果它们便悄无声息地沉睡在手机相册与各个 App 的收藏夹深处，再也没被翻开过。
-
-与此同时，传统笔记软件高昂的**手动整理与维护成本**，往往是阻碍知识沉淀的最大门槛：切换应用、新建文档、上传截图、摘抄文字、补充摘要、归类整理……哪怕只是保存一条灵感，也会频繁打断当下的节奏。
-
-**Tangram Notes（Note Agent Stack）** 就是为了消除这种阻力而生：
-
-- **零学习成本的收集体验**：你不需要改变日常使用习惯，也不必亲自维护零散笔记。
-- **多接口统一入口**：无论是打开平时就在用的聊天软件（飞书、企业微信，或可选 QQ），还是轻点手机快捷指令，只要把文字、截图或 B 站链接直接发出去即可。
-- **全自动整理与沉淀**：后台异步流水线会自动完成幂等去重、图片规范化转存、B 站字幕提取 / 本地语音转写、可选 AI 识图与中文摘要，最终以清晰的结构写入你自托管的**思源笔记（SiYuan）**，并发回处理结果回执——真正做到 **「发出去，就整理好了」**。
+需要独立的 PostgreSQL、Redis、托管思源笔记、多网段隔离，或者开启 B 站字幕与离线语音转写时，请直接查看 [Full 部署手册](docs/note-agent-stack.md)。
 
 ---
 
-## 核心特性
+## AI 配置与收录入口
 
-### 1. 多入口低摩擦收录
-- **聊天软件私聊收录**（基于 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 插件，支持配对码绑定后直收，也可继续使用白名单）：
-  - 支持 **飞书长连接**、**企业微信自建应用**，以及可选的 **QQ（OneBot v11 / NapCat）**。
-  - 发送截图、B 站视频链接，或以 `收录 内容` / `/收录 内容` 开头发送任意文字，即可直接触发收录。
-  - 实时反馈受理/去重状态，后台落库后异步推送完成回执。
-- **HTTPS API / 手机快捷指令**：
-  - 提供简洁的 `POST /api/v1/ingest` 接口，可搭配 iOS 快捷指令、Android 自动化工具或浏览器脚本一键推送文本、截图和视频链接。
-  - 附带生产级 [Nginx 反向代理样例](deploy/nginx/note-agent.conf.example)，仅暴露收录端点并带速率与请求体限制。
+### AI 预设
 
-### 2. 可靠的异步处理与幂等去重
-- **事务持久化**：`FastAPI` 接收请求后直接写入 `PostgreSQL` 并基于目标、文本、视频地址与图片内容生成 SHA-256 摘要，重复提交幂等返回原任务 ID，不产生重复笔记。
-- **容错队列**：`Redis` 用于低延迟唤醒 Worker；即使 Redis 意外停止或重启，API 依然可正常接收请求，Worker 自动降级为数据库轮询并支持租约过期恢复与失败重试。
-- **确定性落库**：基于任务 ID 确认已归档文档，防止网络抖动重试导致重复建页。
+运行 `scripts/configure.py` 时可以直接从常见服务里选一个，也可以选择自定义或直接跳过：
 
-### 3. 可选媒体处理与 AI 增强（零配置也能用）
-- **B 站视频解析（`--profile media`）**：支持 B 站公开单视频及 `b23.tv` 分享短链；优先抓取公开字幕（中文/英文），无字幕时下载音轨并在本地使用 `faster-whisper`（CPU INT8）转写。
-- **截图理解（可选 VLM）**：规范化压缩并上传截图至思源本地资源库（防外链失效）；配置任意 OpenAI 兼容 HTTPS 视觉模型后，自动识别图片中的文字与关键信息。
-- **智能摘要（可选 LLM）**：配置任意 OpenAI 兼容 HTTPS 文本模型后，汇总原文、字幕/转写与识图结果生成中文要点摘要。
-- **优雅降级**：所有 AI 与视频转写能力均完全可选；即使全部留空，核心栈仍可稳定保存原始文本、链接与本地化截图。
+| 提供商 | 默认 Base URL | 默认模型参考 |
+| --- | --- | --- |
+| DeepSeek | `https://api.deepseek.com` | `deepseek-chat` |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| 硅基流动 | `https://api.siliconflow.cn/v1` | `deepseek-ai/DeepSeek-V3` |
+| Ollama（本机） | `http://127.0.0.1:11434/v1` | `qwen2.5:7b` |
 
-### 4. 默认安全与网络分段隔离
-- **最小权限容器**：核心 API、Worker、Media 与本地入口代理均启用 `cap_drop: [ALL]`、`no-new-privileges`、只读根文件系统及独立内存/进程限额。
-- **多层 Docker 网络隔离**：IM 总线、Agent RPC、数据层、媒体 RPC 与出网通道分网部署；数据库与 Redis 不向宿主机暴露端口；API 容器无公网出站；思源与管理面板默认仅监听宿主机 `127.0.0.1`（通过 SSH 隧道或 VPN 访问）。
-- **令牌与边界防护**：个人入口令牌（`INTERNAL_API_TOKEN`）与 IM 网关令牌（`GATEWAY_API_TOKEN`）强制独立且至少 32 位；媒体服务内建域名白名单隧道与公网 IP 校验，防范 SSRF；图片处理内建像素上限与解压炸弹防护。
+交互配置完成后，向导会自动发一条极简请求帮你测试 AI 是否联通；即使暂时连不上，配置也会正常保存，不会卡住启动流程。
 
----
+### 常用入口与收录方式
 
-## 系统架构
+| 场景 | 入口 / 方式 | 说明 |
+| --- | --- | --- |
+| 网页试录与管理 | `http://127.0.0.1:8000/` | 支持文字和 JPEG / PNG / WebP 截图，查看状态、重试任务、修改本机配置 |
+| 手机快捷指令 / Webhook | `POST /api/v1/ingest` | 携带请求头 `X-Internal-Token`，支持文字、网页链接、B 站链接、图片与语音 |
+| 查询任务结果 | `GET /api/v1/jobs/{job_id}` | 携带 `X-Internal-Token`，返回归档状态、标题、路径与标签 |
+| 聊天软件私聊收录 | AstrBot 插件 | 支持飞书、企业微信与 QQ；启动后私聊发送 `/bind 配对码` 即可绑定 |
+| 健康检查 | `GET /healthz` | 检查服务存活与基础配置状态 |
 
-```mermaid
-flowchart LR
-    subgraph Sources["多端收录入口"]
-        Shortcut["手机快捷指令 / Webhook"]
-        IM["常用聊天软件<br/>飞书 / 企业微信 / QQ"]
-    end
-
-    subgraph Edge["接入与网关层"]
-        Ingress["HTTPS 反向代理 / local-ingress"]
-        AstrBot["AstrBot + Note Capture 插件<br/>(可选 --profile im / qq)"]
-    end
-
-    subgraph Core["核心收录服务"]
-        API["agent-api (FastAPI)<br/>鉴权 · 校验 · 去重"]
-        PG[("PostgreSQL<br/>任务持久化 · 租约")]
-        Redis[("Redis<br/>低延迟唤醒")]
-        Worker["agent-worker<br/>异步处理 · 重试 · 回执"]
-    end
-
-    subgraph Optional["可选增强服务"]
-        Media["media 服务 (--profile media)<br/>yt-dlp + faster-whisper"]
-        AI["OpenAI 兼容 HTTPS 模型<br/>VLM 识图 / LLM 摘要"]
-    end
-
-    SiYuan[("思源笔记 SiYuan<br/>/Inbox 笔记 & 本地资源")]
-
-    Shortcut -->|"POST /api/v1/ingest"| Ingress --> API
-    IM --> AstrBot -->|"内部 RPC"| API
-    API --> PG
-    API -.->|"唤醒信号"| Redis -.-> Worker
-    PG <-->|"认领 / 租约恢复"| Worker
-    Worker -.->|"视频字幕/转写"| Media
-    Worker -.->|"识图/摘要"| AI
-    Worker -->|"写入文档与截图"| SiYuan
-    Worker -.->|"异步结果回执"| AstrBot -.-> IM
-```
+> **安全边界**：本机免密访问仅在 `CONSOLE_AUTH_MODE=local` 且来自本机回环地址时对控制台生效；手机快捷指令、Webhook 等外部收录接口依然严格校验 `.env` 中的 `INTERNAL_API_TOKEN`。
 
 ---
 
-## 使用方式
-
-### 聊天软件私聊（飞书 / 企业微信 / QQ）
-
-完成白名单 `ASTRBOT_ALLOWED_SENDERS` 配置后，直接向机器人私聊发送以下任一内容即可触发自动收录：
-
-- **截图 / 图片**：直接发送 1–3 张图片（支持 JPEG / PNG / WebP，单次合计 ≤ 5 MiB），可附带文字说明。
-- **B 站视频链接**：直接分享 `https://www.bilibili.com/video/BV...` 或 `https://b23.tv/...` 链接。
-- **文字 / Prompt / 项目链接**：以 `收录 ` 或 `/收录 ` 开头发送内容（最长 20,000 字），例如：
-  ```text
-  收录 一个很棒的系统提示词模板：...
-  ```
-
-机器人会立即回复「已接收，后台处理中。」（重复内容会提示已收录状态）；归档完成后异步回推「已写入笔记。」。
-
-使用 `/status` 查看最近任务；Markdown 和思源支持 `/move /目录`，多笔记批次可用 `/move 2 /目录`，目标目录需已存在。对 48 小时内仍保留原图的多图任务，可用 `/split` 或 `/merge` 生成新版本，旧笔记不会被覆盖。
-
-### HTTP API / 手机快捷指令
-
-- **收录接口**：`POST /api/v1/ingest`（鉴权头：`X-Internal-Token: <INTERNAL_API_TOKEN>`）
-
-```json
-{
-  "text": "收藏一个值得深入研究的开源项目：https://example.com",
-  "url": "https://www.bilibili.com/video/BV1xx411c7mD",
-  "images": ["<base64-encoded-jpeg-png-or-webp>"]
-}
-```
-
-> 说明：`text`、`url`、`images` 至少提供一项；`url` 仅用于受支持的视频链接（若省略且 `text` 中包含 B 站链接也会自动提取），普通网页链接直接放在 `text` 即可。成功接收返回 HTTP `202` 与 `{"id": "...", "state": "queued", "duplicate": false}`。
-
-- **状态查询**：`GET /api/v1/jobs/{job_id}`（返回任务状态、重试次数、思源 `document_id`、处理警告及错误码）。
-
-### 思源笔记产出格式
-
-每条收录会在目标笔记本下自动创建文档 `/Inbox/YYYY-MM-DD <标题>`，按实际启用的能力依次组织为：
-
-1. `## 摘要（AI）`（配置 LLM 后自动生成）
-2. `## 原始内容`（原始文字 / Prompt / 链接）
-3. `## 视频来源` 与 `## 视频字幕或转写`（包含 B 站链接且开启 Media 时）
-4. 本地化截图（写入思源资源库 `assets/capture-<sha256>.jpg`）与 `## 截图识别（AI）`（配置 VLM 后自动生成）
-5. `## 处理提示`（若某项可选分析失败，如无字幕或模型超时，会在保留原始内容的同时明确标注）
-
----
-
-## 环境变量配置
-
-模板：[Lite](.env.lite.example)、[Full](.env.full.example)、[全部配置](.env.example)。
-
-| 分类 | 变量 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| 基础与思源 | `TZ`, `PUID`, `PGID` | 推荐 | 时区与数据目录属主 UID/GID |
-| 基础与思源 | `SIYUAN_ACCESS_AUTH_CODE` | 是 | 思源笔记访问锁屏密码 |
-| 基础与思源 | `SIYUAN_API_TOKEN`, `SIYUAN_DEFAULT_NOTEBOOK_ID` | Token 必填 | 思源 API Token；笔记本 ID 可留空，自动选择首个笔记本 |
-| 数据库与队列 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD` | 是 | 任务库与 Redis 认证信息 |
-| 收录鉴权 | `INTERNAL_API_TOKEN` | 是 | 个人快捷指令 / API 令牌（≥ 32 位可打印字符） |
-| IM 网关（可选） | `ASTRBOT_INIT_PASSWORD`, `GATEWAY_API_TOKEN`, `ASTRBOT_CALLBACK_TOKEN`, `ASTRBOT_ALLOWED_SENDERS` | 开启 `im` 时 | AstrBot 初始密码、独立网关/回执令牌及白名单（`适配器实例ID:发送者ID`） |
-| 视频转写（可选） | `MEDIA_ENABLED`, `VIDEO_MAX_DURATION_SEC`, `WHISPER_MODEL_SIZE` | 开启 `media` 时 | 启用视频处理、最大时长（1–3600 秒）及 Whisper 模型规格（默认 `small`） |
-| AI 模型（可选） | `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL` | 否 | 一组同时用于整理与识图的 OpenAI 兼容接口；本机回环可用 HTTP，外部地址必须 HTTPS |
-| AI 独立覆盖（可选） | `LLM_*`, `VLM_*` | 否 | 仅在需要文本/视觉分离模型时覆盖 `AI_*` 配置 |
-| 网页剪藏 | `WEB_CLIPPER_ENABLED` | 否 | 默认关闭。仅在信任提交者且网络已禁止访问内部服务时启用 HTTPS 抓取；关闭或失败时保留原链接 |
-| 云端语音转写（可选） | `ASR_BASE_URL`, `ASR_API_KEY`, `ASR_MODEL` | 否 | 显式配置兼容的 HTTPS 服务和模型；不影响 B 站字幕或本地视频转写 |
-| 语音转写模式 | `ASR_MODE`, `VOICE_MAX_DURATION_SEC` | 否 | `cloud`（默认）、`local`（Full）或 `disabled`；本地模式默认限 180 秒，可设为 1–600 秒 |
-
----
-
-## 项目结构
+## 目录速览
 
 ```text
 .
-├── agent/                                  # 核心后端服务（API / Worker / Media）
-│   ├── app/
-│   │   ├── core/                           # 两条路线共享的批次、拆分与整理内核
-│   │   ├── stores/                         # SQLite Lite / PostgreSQL Full + asset spool
-│   │   ├── sinks/                          # SiYuan 与 Markdown Vault 适配器
-│   │   ├── extractors/                     # 图片、网页与视频解析边界
-│   │   ├── ai/                             # 统一 OpenAI-compatible 模型客户端
-│   │   ├── entrypoints/                    # lite_app / full_api / full_worker
-│   │   ├── main.py                         # FastAPI 收录与状态查询接口
-│   │   ├── contracts.py                    # 请求校验、图片检查与幂等摘要
-│   │   ├── store.py                        # PostgreSQL 持久化、租约与 Redis 唤醒
-│   │   ├── migrations/                    # SQLite 与 PostgreSQL 的编号迁移
-│   │   ├── worker.py                       # 异步任务消费、重试与 IM 回执推送
-│   │   ├── processing.py                   # 思源写入、图片处理与 LLM/VLM 调用
-│   │   ├── media.py                        # B 站字幕/音频抓取与白名单代理服务
-│   │   ├── media_child.py                  # 受资源限制的媒体子进程封装
-│   │   └── transcribe.py                   # faster-whisper 本地音频转写
-│   ├── tests/
-│   │   └── test_stack.py                   # 单元测试与 PostgreSQL 集成测试
-│   ├── Dockerfile                          # 多阶段镜像（base / media）
-│   ├── requirements.txt                    # 核心运行依赖
-│   └── requirements-media.txt              # 媒体与转写可选依赖
-├── integrations/
-│   └── astrbot_plugin_note_capture/        # AstrBot 私聊收录与异步回执插件
-├── deploy/
-│   └── nginx/
-│       ├── local-ingress.conf              # 本地回环隔离入口代理配置
-│       └── note-agent.conf.example         # 生产 HTTPS 反向代理样例
-├── docs/
-│   └── note-agent-stack.md                 # 详细部署、安全边界、IM 接入与运维手册
-├── scripts/
-│   └── repository_audit.py                 # 敏感文件/密钥审计与文档断链检查
-├── docker-compose.yml                      # 默认 Lite 编排
-├── docker-compose.full.yml                 # Full 编排与网络隔离
-├── compose.dev.yml                         # Lite 本地构建覆盖
-├── .env.example                            # 环境变量配置模板
-├── CONTRIBUTING.md                         # 贡献与本地验证指南
-├── SECURITY.md                             # 安全模型与漏洞反馈说明
-├── CODE_OF_CONDUCT.md                      # 社区行为准则
-├── CHANGELOG.md                            # 版本变更记录
-└── LICENSE                                 # MIT 开源许可证
+├── agent/app/core/                 # 聚合、语义拆合、结构化整理与纠错
+├── agent/app/stores/               # SQLite 与 PostgreSQL 状态存储及版本迁移
+├── agent/app/sinks/                # Markdown、思源、Joplin、Memos 写入适配器
+├── agent/app/entrypoints/          # Lite 单进程入口（lite_app.py）
+├── integrations/                   # AstrBot 私聊收录与回执插件
+├── scripts/configure.py            # 跨平台交互配置向导
+├── scripts/run_local.py            # 免 Docker 本机启动入口
+├── data/agent-lite/                # 本机 SQLite、附件暂存区（不入库）
+└── data/vault/                     # 默认 Markdown 笔记库（不入库）
 ```
 
 ---
 
-## 本地开发与测试
+## 本地测试与检查
 
-需要 **Python 3.12**。本地测试默认使用模拟的思源与 HTTP 服务，不会访问真实聊天账号或第三方模型：
+核心测试默认使用模拟后端，不会访问你的真实账号或消耗外部 API 额度：
+
+**macOS / Linux：**
 
 ```bash
-python -m pip install -r agent/requirements.txt PyYAML
-PYTHONPATH=agent python -m unittest discover -s agent/tests -v
-python scripts/repository_audit.py
+PYTHONPATH=agent .venv/bin/python -m unittest discover -s agent/tests -v
+.venv/bin/python scripts/repository_audit.py
 ```
 
-在 Windows PowerShell 中：
+**Windows（PowerShell）：**
 
 ```powershell
-$env:PYTHONPATH = 'agent'
-python -m unittest discover -s agent/tests -v
-python scripts/repository_audit.py
+$env:PYTHONPATH = "agent"
+.venv\Scripts\python -m unittest discover -s agent/tests -v
+.venv\Scripts\python scripts/repository_audit.py
 ```
 
-完整开发约定与 CI 验证范围见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+媒体转写、PostgreSQL 集成测试等按需能力在未准备对应环境时会自动跳过。
 
 ---
 
-## 当前边界与规划
+## 延伸文档
 
-当前版本聚焦于**稳定、安全、低摩擦地跑通「多端收录 → 自动整理 → 思源沉淀」核心闭环**：
+- [Full 服务器部署与安全架构](docs/note-agent-stack.md)
+- [接入 Joplin Desktop](docs/integrations/joplin.md)
+- [接入 Memos](docs/integrations/memos.md)
+- [语音收录与离线转写](docs/integrations/voice.md)
+- [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md)
 
-- **当前支持**：文本 / Prompt、本地化截图（JPEG/PNG/WebP）、B 站公开单视频及 `b23.tv` 分享链；飞书 / 企业微信 / 可选 QQ / HTTPS 快捷指令入口；思源归档，Lite 还支持 Joplin、Memos 和本地 Markdown 库；任意 OpenAI 兼容 HTTPS LLM & VLM。
-- **当前限制**：暂不处理视频关键帧抽取、付费/登录态/直播视频；普通网页链接目前按原文本收录，不自动抓取正文；素材在本地 spool 按 TTL 清理，部署者仍应制定备份与留存策略。
-- **欢迎共建的方向**：更多内容源解析、多笔记本路由、跨后端的原生标签与关联笔记等。
+## License
 
----
-
-## 安全与隐私
-
-- 实际笔记内容、任务数据库、运行密钥（`.env`）与备份均被 `.gitignore` 与 `scripts/repository_audit.py` 严格排除，**不会进入 Git 仓库**。
-- 开启第三方 LLM / VLM 后，相关文本或截图会通过 HTTPS 发送至你配置的模型供应商；如注重完全本地化隐私，可留空模型配置或指向自建本地推理网关。
-- 若发现安全隐患，请勿公开提交 Issue，请按 [SECURITY.md](SECURITY.md) 指引私下反馈。
-
----
-
-## 贡献与社区
-
-欢迎任何形式的贡献——无论是提交 Bug 报告、功能建议，还是直接发起 Pull Request！
-
-- 提交前请阅读 [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md) 与 [行为准则（CODE_OF_CONDUCT.md）](CODE_OF_CONDUCT.md)。
-- 版本变更记录详见 [CHANGELOG.md](CHANGELOG.md)。
-
-## 致谢
-
-本项目站在以下优秀开源项目的肩膀上构建：
-
-- [SiYuan（思源笔记）](https://github.com/siyuan-note/siyuan) — 隐私优先的本地知识管理系统
-- [AstrBot](https://github.com/AstrBotDevs/AstrBot) — 多平台即时通讯机器人框架
-- [FastAPI](https://fastapi.tiangolo.com/)、[PostgreSQL](https://www.postgresql.org/)、[Redis](https://redis.io/) — 稳定可靠的异步收录后端基石
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) & [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — 视频字幕与本地语音转写支持
-
-## 开源协议
-
-本项目基于 [MIT License](LICENSE) 开源。
+基于 [MIT License](LICENSE) 开源。

@@ -13,10 +13,13 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..contracts import Correction, capture_body, prepare, prepare_correction
 from ..core.orchestrator import apply_move, apply_regroup, completed_documents, process_capture
@@ -27,6 +30,10 @@ from ..sinks import create_sink
 from ..stores import AssetSpool, SQLiteJobStore
 from ..stores.base import ASSET_SWEEP_INTERVAL
 from ..web import PRIVATE_HEADERS, console_routes, require_personal
+from ..local_config import load_env, update_env_file
+
+for _name, _value in load_env(os.getenv("CONFIG_FILE", ".env")).items():
+    os.environ.setdefault(_name, _value)
 
 LOG = logging.getLogger(__name__)
 
@@ -131,6 +138,17 @@ def _token(name: str) -> str:
     return os.getenv(name, "")
 
 
+def _same_local_origin(request: Request) -> bool:
+    sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+        return False
+    origin = request.headers.get("origin", "").strip()
+    if not origin:
+        return True
+    parsed = urlsplit(origin)
+    return parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}
+
+
 def _scope(request: Request) -> str:
     personal = _token("INTERNAL_API_TOKEN")
     gateway = _token("GATEWAY_API_TOKEN")
@@ -139,6 +157,11 @@ def _scope(request: Request) -> str:
         return "personal"
     if gateway and hmac.compare_digest(provided, gateway.encode()):
         return "gateway"
+    local_mode = os.getenv("CONSOLE_AUTH_MODE", "token").strip().lower() == "local"
+    loopback = request.client is not None and request.client.host in {"127.0.0.1", "::1", "localhost"}
+    console_path = request.url.path.startswith(("/console", "/console-assets", "/dashboard", "/setup", "/api/v1/admin"))
+    if local_mode and loopback and console_path and _same_local_origin(request):
+        return "personal"
     if not personal and not gateway:
         raise HTTPException(503, "configure INTERNAL_API_TOKEN before ingesting")
     raise HTTPException(401, "invalid token")
@@ -152,6 +175,44 @@ async def health():
 app.include_router(console_routes(_scope, lambda _: runtime.store))
 
 
+@app.get("/", include_in_schema=False)
+async def home():
+    return RedirectResponse("/console", status_code=307)
+
+
+class LocalSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note_sink: str = Field(default="markdown_vault", max_length=32)
+    vault_path: str = Field(default="data/vault", max_length=1024)
+    ai_base_url: str = Field(default="", max_length=2048)
+    ai_api_key: str | None = Field(default=None, max_length=512)
+    ai_model: str = Field(default="", max_length=256)
+    siyuan_base_url: str = Field(default="", max_length=2048)
+    siyuan_api_token: str | None = Field(default=None, max_length=512)
+    siyuan_default_notebook_id: str = Field(default="", max_length=64)
+    joplin_base_url: str = Field(default="http://127.0.0.1:41184", max_length=2048)
+    joplin_api_token: str | None = Field(default=None, max_length=512)
+    joplin_notebook_id: str = Field(default="", max_length=128)
+    memos_base_url: str = Field(default="", max_length=2048)
+    memos_api_token: str | None = Field(default=None, max_length=512)
+
+
+def _settings() -> dict[str, str | bool]:
+    return {"note_sink": os.getenv("NOTE_SINK", "markdown_vault"),
+            "vault_path": os.getenv("MARKDOWN_VAULT_PATH", "data/vault"),
+            "ai_base_url": os.getenv("AI_BASE_URL", ""),
+            "ai_api_key_configured": bool(os.getenv("AI_API_KEY", "")),
+            "ai_model": os.getenv("AI_MODEL", ""),
+            "siyuan_base_url": os.getenv("SIYUAN_BASE_URL", ""),
+            "siyuan_api_token_configured": bool(os.getenv("SIYUAN_API_TOKEN", "")),
+            "siyuan_default_notebook_id": os.getenv("SIYUAN_DEFAULT_NOTEBOOK_ID", ""),
+            "joplin_base_url": os.getenv("JOPLIN_BASE_URL", "http://127.0.0.1:41184"),
+            "joplin_api_token_configured": bool(os.getenv("JOPLIN_API_TOKEN", "")),
+            "joplin_notebook_id": os.getenv("JOPLIN_NOTEBOOK_ID", ""),
+            "memos_base_url": os.getenv("MEMOS_BASE_URL", ""),
+            "memos_api_token_configured": bool(os.getenv("MEMOS_API_TOKEN", ""))}
+
+
 @app.get("/setup")
 async def setup(request: Request, response: Response):
     require_personal(request, _scope)
@@ -160,7 +221,47 @@ async def setup(request: Request, response: Response):
             "route": "lite", "sink": os.getenv("NOTE_SINK", "markdown_vault"), "check_target": "sink",
             "vault_path": os.getenv("MARKDOWN_VAULT_PATH", "data/vault"),
             "ai_enabled": bool(os.getenv("AI_BASE_URL") or os.getenv("LLM_BASE_URL")),
-            "callback_ready": bool(os.getenv("ASTRBOT_CALLBACK_TOKEN"))}
+            "callback_ready": bool(os.getenv("ASTRBOT_CALLBACK_TOKEN")),
+            "auth_mode": os.getenv("CONSOLE_AUTH_MODE", "token"), "settings": _settings()}
+
+
+@app.post("/setup/config")
+async def setup_config(request: Request, response: Response, payload: LocalSettings):
+    require_personal(request, _scope)
+    if payload.note_sink.strip().lower() not in {"markdown_vault", "joplin", "memos", "siyuan"}:
+        raise HTTPException(422, "unsupported note sink", headers=PRIVATE_HEADERS)
+    vault_raw = payload.vault_path.strip() or "data/vault"
+    values = {"NOTE_SINK": payload.note_sink.strip().lower(),
+              "MARKDOWN_VAULT_PATH": str(Path(vault_raw).expanduser()),
+              "AI_MODEL": payload.ai_model.strip()}
+    values["AI_BASE_URL"] = payload.ai_base_url.strip()
+    if payload.ai_api_key is not None and payload.ai_api_key.strip():
+        values["AI_API_KEY"] = payload.ai_api_key.strip()
+    values.update({"SIYUAN_BASE_URL": payload.siyuan_base_url.strip(),
+                   "SIYUAN_DEFAULT_NOTEBOOK_ID": payload.siyuan_default_notebook_id.strip(),
+                   "JOPLIN_BASE_URL": payload.joplin_base_url.strip(),
+                   "JOPLIN_NOTEBOOK_ID": payload.joplin_notebook_id.strip(),
+                   "MEMOS_BASE_URL": payload.memos_base_url.strip()})
+    for name, value in (("SIYUAN_API_TOKEN", payload.siyuan_api_token),
+                        ("JOPLIN_API_TOKEN", payload.joplin_api_token),
+                        ("MEMOS_API_TOKEN", payload.memos_api_token)):
+        if value is not None and value.strip():
+            values[name] = value.strip()
+    try:
+        update_env_file(Path(os.getenv("CONFIG_FILE", ".env")), values)
+    except ValueError:
+        raise HTTPException(422, "invalid configuration value", headers=PRIVATE_HEADERS) from None
+    except OSError:
+        raise HTTPException(500, "could not save local configuration", headers=PRIVATE_HEADERS) from None
+    os.environ.update(values)
+    runtime.notes = None
+    runtime.notes_config_error = False
+    if runtime.task:
+        runtime.task.cancel()
+        await asyncio.gather(runtime.task, return_exceptions=True)
+        runtime.task = asyncio.create_task(runtime.worker(), name="lite-note-worker")
+    response.headers.update(PRIVATE_HEADERS)
+    return {"ok": True, "settings": _settings()}
 
 
 @app.post("/setup/check")

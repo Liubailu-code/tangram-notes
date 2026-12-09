@@ -27,7 +27,7 @@ Lite 也可连接已有思源：在 `.env` 设置 `NOTE_SINK=siyuan`、可从容
 ## 首次启动
 
 1. 在 Linux 主机安装 Docker Engine 28+ 与 Compose v2.20.0 或更新版本。普通收录可只启动核心栈；若开启全部可选服务，尤其 CPU 转写，预留额外内存和磁盘。
-2. 在仓库根目录运行 `bash scripts/setup.sh full` 初始化配置（Windows：`pwsh -File scripts/setup.ps1 -Route full`）。配置项见 [Full 模板](../.env.full.example) 和[完整模板](../.env.example)。Linux 上将 `.env` 权限设为 `0600`，并设置 `PUID` / `PGID` 为运行数据目录的用户和组。密钥不要复用或提交。
+2. 在仓库根目录运行 `bash scripts/setup.sh full` 初始化配置（Windows：`pwsh -File scripts/setup.ps1 -Route full`）。配置项见 [Full 模板](../.env.full.example)。本机模式的 `.env.example` 只服务于 SQLite 和 Markdown 路线。Linux 上将 `.env` 权限设为 `0600`，并设置 `PUID` / `PGID` 为运行数据目录的用户和组。密钥不要复用或提交。
 3. 初始化脚本会创建数据目录。Linux 上，脚本按 `PUID:PGID` 设置思源与 NapCat 的挂载目录属主，不会递归改写已有数据；若没有权限，会提示需要执行的命令。PostgreSQL 和 Redis 按各自镜像的入口脚本管理目录权限。
 4. 运行 `docker compose -f deploy/compose.full.yml config --quiet`，再运行 `docker compose -f deploy/compose.full.yml up -d postgres redis siyuan local-ingress`。通过 `ssh -L 6806:127.0.0.1:6806 user@server` 访问思源，输入锁屏密码，创建并打开独立收件箱笔记本。在「设置 → 关于」取得 API Token，调用 `POST /api/notebook/lsNotebooks`（请求头 `Authorization: Token …`），回填 `SIYUAN_API_TOKEN` 和 `SIYUAN_DEFAULT_NOTEBOOK_ID`。
 5. 运行 `docker compose -f deploy/compose.full.yml up -d --build agent-api agent-worker`，再查看 `docker compose -f deploy/compose.full.yml ps` 与 `docker compose -f deploy/compose.full.yml logs agent-api agent-worker`。需要视频处理时，将 `MEDIA_ENABLED=1` 并运行 `docker compose -f deploy/compose.full.yml --profile media up -d --build agent-worker media`。
