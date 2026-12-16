@@ -50,6 +50,9 @@ jobs:
         env:
           NOTE_SINK: markdown_vault
         run: |
+          # Create the workspace before Docker creates the data parent as root.
+          mkdir -p data/siyuan/workspace
+          sudo chown 1000:1000 data/siyuan/workspace
           docker compose -f deploy/compose.full.yml up --build --wait --wait-timeout 120 agent-worker local-ingress
           running=$(docker compose -f deploy/compose.full.yml ps --status running --services)
           if grep -Fxq siyuan <<< "$running"; then
@@ -73,8 +76,6 @@ jobs:
             exit 1
           fi
           docker compose -f deploy/compose.full.yml exec -T agent-worker grep -Frq 'CI Full Markdown capture' /notes/Inbox
-          mkdir -p data/siyuan/workspace
-          sudo chown -R 1000:1000 data/siyuan
           docker compose -f deploy/compose.full.yml up --wait --wait-timeout 120 siyuan
           curl --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors \
             http://127.0.0.1:6806/api/system/version
