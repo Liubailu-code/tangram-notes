@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import hmac
 import logging
 import os
 import sqlite3
 import time
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -24,13 +21,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..contracts import Correction, capture_body, prepare, prepare_correction
 from ..core.orchestrator import apply_move, apply_regroup, completed_documents, process_capture
 from ..notifications import deliver_notice
+from ..extractors import cloud_asr
 from ..processing import ProcessingError
 from ..ai.client import OpenAICompatibleClient, model_config
-from ..sinks import create_sink
+from ..sinks import PipelineSink, create_sink
+from ..sinks.siyuan import ID_PATTERN as SIYUAN_ID
 from ..stores import AssetSpool, SQLiteJobStore
 from ..stores.base import ASSET_SWEEP_INTERVAL
 from ..web import PRIVATE_HEADERS, console_routes, require_personal
-from ..local_config import load_env, update_env_file
+from ..local_config import load_env, update_env_file, validate_env_values
 
 for _name, _value in load_env(os.getenv("CONFIG_FILE", ".env")).items():
     os.environ.setdefault(_name, _value)
@@ -50,12 +49,18 @@ class _LiteRuntime:
         self.store = SQLiteJobStore(database, spool=spool)
         self.client: httpx.AsyncClient | None = None
         self.task: asyncio.Task | None = None
-        self.notes = None
+        self._pipeline: tuple[PipelineSink, OpenAICompatibleClient, OpenAICompatibleClient] | None = None
+        self._settings_lock = asyncio.Lock()
         self.notes_config_error = False
+
+    @property
+    def notes(self):
+        return self._pipeline[0] if self._pipeline else None
 
     async def start(self):
         await self.store.initialize()
         self.client = httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False)
+        await self.ensure_pipeline()
         self.task = asyncio.create_task(self.worker(), name="lite-note-worker")
 
     async def stop(self):
@@ -64,22 +69,56 @@ class _LiteRuntime:
             await asyncio.gather(self.task, return_exceptions=True)
         if self.client:
             await self.client.aclose()
+        self.client = None
+        self._pipeline = None
+        self.notes_config_error = False
         await self.store.close()
+
+    async def _prepare_pipeline(self, env):
+        try:
+            llm = model_config("LLM", env=env)
+            vlm = model_config("VLM", env=env)
+        except ValueError:
+            raise ValueError("invalid AI configuration") from None
+        try:
+            notes = await asyncio.to_thread(create_sink, self.client, env=env)
+        except ValueError:
+            raise ValueError("invalid sink configuration") from None
+        except (OSError, RuntimeError, sqlite3.Error):
+            raise ValueError("vault unavailable") from None
+        return notes, OpenAICompatibleClient(self.client, llm), OpenAICompatibleClient(self.client, vlm)
+
+    async def save_settings(self, values):
+        async with self._settings_lock:
+            env = {**os.environ, **values}
+            _validate_settings(env, values)
+            pipeline = await self._prepare_pipeline(env) if self.client else None
+            # Publish the complete configuration only after the file was replaced.
+            update_env_file(Path(env.get("CONFIG_FILE", ".env")), values)
+            os.environ.update(values)
+            self._pipeline = pipeline
+            self.notes_config_error = False
+            await self.store.wakeup.wake()
+
+    async def ensure_pipeline(self):
+        async with self._settings_lock:
+            if self._pipeline is None and self.client is not None and not self.notes_config_error:
+                try:
+                    self._pipeline = await self._prepare_pipeline(dict(os.environ))
+                except ValueError as error:
+                    self.notes_config_error = True
+                    LOG.warning("Worker waiting for valid settings: %s", error)
 
     async def worker(self):
         assert self.client is not None
-        try:
-            notes = create_sink(self.client)
-            llm = OpenAICompatibleClient(self.client, model_config("LLM"))
-            vlm = OpenAICompatibleClient(self.client, model_config("VLM"))
-        except ValueError:
-            self.notes_config_error = True
-            return
-        self.notes = notes
+        await self.ensure_pipeline()
         media_enabled = os.getenv("MEDIA_ENABLED", "0") == "1"
         callback = os.getenv("ASTRBOT_CALLBACK_TOKEN", "")
         sweep_at = time.monotonic() + ASSET_SWEEP_INTERVAL
         while True:
+            if self._pipeline is None:
+                await self.store.wakeup.wait()
+                continue
             if len(callback) >= 32 and (notice := await self.store.claim_notice()):
                 if await deliver_notice(self.client, callback, notice):
                     await self.store.mark_notified(notice["id"])
@@ -89,34 +128,33 @@ class _LiteRuntime:
                     await self.store.sweep_assets()
                 except (OSError, ValueError, sqlite3.Error) as error:
                     LOG.warning("Asset sweep failed: %s", type(error).__name__)
-            job = await self.store.claim()
-            if not job:
-                await self.store.wakeup.wait(1)
-                continue
-            if job.get("control_command") == "move":
-                await apply_move(job, notes, self.store.list_notes, self.store.finish_move)
-                continue
-            resolved = dict(job)
-            resolved["images"] = [self.store.spool.get(digest) for digest in job.get("images", [])]
-            if job["audio_ref"]:
-                resolved["audio"] = await asyncio.to_thread(self.store.spool.get, job["audio_ref"])
-            resolved["pool"] = None
-            if resolved.get("control_command") in {"split", "merge"}:
-                await apply_regroup(resolved, self.client, notes, llm, vlm, self.store, self.store.finish_regroup)
-                continue
-            try:
-                async with asyncio.timeout(1740):
-                    document, warning = await process_capture(
-                        resolved, self.client, notes, llm, vlm, media_enabled, self.store)
-            except ProcessingError as error:
-                await self.store.finish(job, error=str(error), retry=error.retry)
-            except Exception:
-                await self.store.finish(job, error="processing_error")
-            else:
-                await self.store.finish(job, document=document, warning=warning,
-                                        title=resolved.get("note_title"), path=resolved.get("note_path"),
-                                        tags=resolved.get("note_tags"), group_count=resolved.get("group_count", 1),
-                                        group_reason=resolved.get("group_reason"))
+            async with self.store.claimed_job() as job:
+                if not job:
+                    await self.store.wakeup.wait(1)
+                    continue
+                # Keep one destination and model pair throughout a batch, even during a settings update.
+                notes, llm, vlm = self._pipeline
+                if job.get("control_command") == "move":
+                    await apply_move(job, notes, self.store.list_notes, self.store.finish_move)
+                    continue
+                resolved = {**job, "pool": None}
+                await self.store.spool.load_assets(resolved, job["images"])
+                if resolved.get("control_command") in {"split", "merge"}:
+                    await apply_regroup(resolved, self.client, notes, llm, vlm, self.store, self.store.finish_regroup)
+                    continue
+                try:
+                    async with asyncio.timeout(1740):
+                        document, warning = await process_capture(
+                            resolved, self.client, notes, llm, vlm, media_enabled, self.store)
+                except ProcessingError as error:
+                    await self.store.finish(job, error=str(error), retry=error.retry)
+                except Exception:
+                    await self.store.finish(job, error="processing_error")
+                else:
+                    await self.store.finish(job, document=document, warning=warning,
+                                            title=resolved.get("note_title"), path=resolved.get("note_path"),
+                                            tags=resolved.get("note_tags"), group_count=resolved.get("group_count", 1),
+                                            group_reason=resolved.get("group_reason"))
 
 
 runtime = _LiteRuntime()
@@ -135,7 +173,8 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 def _token(name: str) -> str:
-    return os.getenv(name, "")
+    value = os.getenv(name, "").strip()
+    return "" if value.casefold() == "change_me" else value
 
 
 def _same_local_origin(request: Request) -> bool:
@@ -197,6 +236,29 @@ class LocalSettings(BaseModel):
     memos_api_token: str | None = Field(default=None, max_length=512)
 
 
+def _validate_settings(env, values):
+    validate_env_values(values)
+    for service in ("AI", "SIYUAN", "JOPLIN", "MEMOS"):
+        field = f"{service}_BASE_URL"
+        secret = "AI_API_KEY" if service == "AI" else f"{service}_API_TOKEN"
+        previous = os.getenv(field, "").rstrip("/")
+        incoming = values.get(field, "").rstrip("/")
+        if (incoming and previous and incoming != previous and os.getenv(secret) and not values.get(secret)):
+            raise ValueError("new service key required")
+    try:
+        ai = model_config("AI", env=env)
+        if ai.base_url and (not ai.enabled or any(not 33 <= ord(c) <= 126 for c in ai.api_key)):
+            raise ValueError
+    except ValueError:
+        raise ValueError("invalid AI configuration") from None
+    if env.get("NOTE_SINK") == "siyuan":
+        token = env.get("SIYUAN_API_TOKEN", "")
+        notebook = env.get("SIYUAN_DEFAULT_NOTEBOOK_ID", "")
+        if (not env.get("SIYUAN_BASE_URL") or not token or any(not 33 <= ord(c) <= 126 for c in token)
+                or notebook and not SIYUAN_ID.fullmatch(notebook)):
+            raise ValueError("invalid sink configuration")
+
+
 def _settings() -> dict[str, str | bool]:
     return {"note_sink": os.getenv("NOTE_SINK", "markdown_vault"),
             "vault_path": os.getenv("MARKDOWN_VAULT_PATH", "data/vault"),
@@ -217,49 +279,59 @@ def _settings() -> dict[str, str | bool]:
 async def setup(request: Request, response: Response):
     require_personal(request, _scope)
     response.headers.update(PRIVATE_HEADERS)
+    sink = os.getenv("NOTE_SINK", "markdown_vault").strip().lower()
+    asr_mode = os.getenv("ASR_MODE", "cloud").strip().lower()
+    try:
+        llm = model_config("LLM")
+    except ValueError:
+        llm = None
     return {"configured": bool(_token("INTERNAL_API_TOKEN")),
-            "route": "lite", "sink": os.getenv("NOTE_SINK", "markdown_vault"), "check_target": "sink",
+            "route": "lite", "sink": sink, "check_target": "sink",
+            "settings_editable": os.getenv("CONSOLE_SETTINGS_READ_ONLY") != "1",
+            "configuration_error": runtime.notes_config_error,
+            "sink_supports_move": sink not in {"joplin", "memos"},
             "vault_path": os.getenv("MARKDOWN_VAULT_PATH", "data/vault"),
-            "ai_enabled": bool(os.getenv("AI_BASE_URL") or os.getenv("LLM_BASE_URL")),
-            "callback_ready": bool(os.getenv("ASTRBOT_CALLBACK_TOKEN")),
-            "auth_mode": os.getenv("CONSOLE_AUTH_MODE", "token"), "settings": _settings()}
+            "ai_enabled": bool(llm and llm.enabled),
+            "ai_model": llm.model if llm else "",
+            "asr_mode": "cloud" if asr_mode == "cloud" and cloud_asr.configured() else "disabled",
+            "media_enabled": os.getenv("MEDIA_ENABLED", "0") == "1",
+            "astrbot_enabled": os.getenv("ASTRBOT_ENABLED", "0") == "1",
+            "callback_ready": len(_token("ASTRBOT_CALLBACK_TOKEN")) >= 32,
+            "auth_mode": "token" if request.headers.get("x-internal-token") else "local",
+            "settings": _settings()}
 
 
 @app.post("/setup/config")
 async def setup_config(request: Request, response: Response, payload: LocalSettings):
     require_personal(request, _scope)
-    if payload.note_sink.strip().lower() not in {"markdown_vault", "joplin", "memos", "siyuan"}:
-        raise HTTPException(422, "unsupported note sink", headers=PRIVATE_HEADERS)
-    vault_raw = payload.vault_path.strip() or "data/vault"
-    values = {"NOTE_SINK": payload.note_sink.strip().lower(),
-              "MARKDOWN_VAULT_PATH": str(Path(vault_raw).expanduser()),
-              "AI_MODEL": payload.ai_model.strip()}
-    values["AI_BASE_URL"] = payload.ai_base_url.strip()
-    if payload.ai_api_key is not None and payload.ai_api_key.strip():
-        values["AI_API_KEY"] = payload.ai_api_key.strip()
-    values.update({"SIYUAN_BASE_URL": payload.siyuan_base_url.strip(),
-                   "SIYUAN_DEFAULT_NOTEBOOK_ID": payload.siyuan_default_notebook_id.strip(),
-                   "JOPLIN_BASE_URL": payload.joplin_base_url.strip(),
-                   "JOPLIN_NOTEBOOK_ID": payload.joplin_notebook_id.strip(),
-                   "MEMOS_BASE_URL": payload.memos_base_url.strip()})
-    for name, value in (("SIYUAN_API_TOKEN", payload.siyuan_api_token),
-                        ("JOPLIN_API_TOKEN", payload.joplin_api_token),
-                        ("MEMOS_API_TOKEN", payload.memos_api_token)):
-        if value is not None and value.strip():
-            values[name] = value.strip()
+    if os.getenv("CONSOLE_SETTINGS_READ_ONLY") == "1":
+        raise HTTPException(403, "settings are read-only", headers=PRIVATE_HEADERS)
+    # Hidden backend fields are omitted by the console. Retain them so that
+    # switching back to a previously configured notebook does not lose its ID.
+    values = {}
+    for field, raw in payload.model_dump(exclude_unset=True).items():
+        value = (raw or "").strip()
+        if field == "note_sink":
+            value = value.lower()
+            if value not in {"markdown_vault", "joplin", "memos", "siyuan"}:
+                raise HTTPException(422, "unsupported note sink", headers=PRIVATE_HEADERS)
+        if field == "vault_path":
+            try:
+                values["MARKDOWN_VAULT_PATH"] = str(Path(value or "data/vault").expanduser())
+            except (RuntimeError, ValueError):
+                raise HTTPException(422, "vault unavailable", headers=PRIVATE_HEADERS) from None
+        elif value or not field.endswith(("_key", "_token")):
+            values[field.upper()] = value
     try:
-        update_env_file(Path(os.getenv("CONFIG_FILE", ".env")), values)
-    except ValueError:
-        raise HTTPException(422, "invalid configuration value", headers=PRIVATE_HEADERS) from None
+        await runtime.save_settings(values)
+    except ValueError as error:
+        detail = str(error)
+        if detail not in {"invalid AI configuration", "invalid sink configuration", "vault unavailable",
+                          "new service key required"}:
+            detail = "invalid configuration value"
+        raise HTTPException(422, detail, headers=PRIVATE_HEADERS) from None
     except OSError:
         raise HTTPException(500, "could not save local configuration", headers=PRIVATE_HEADERS) from None
-    os.environ.update(values)
-    runtime.notes = None
-    runtime.notes_config_error = False
-    if runtime.task:
-        runtime.task.cancel()
-        await asyncio.gather(runtime.task, return_exceptions=True)
-        runtime.task = asyncio.create_task(runtime.worker(), name="lite-note-worker")
     response.headers.update(PRIVATE_HEADERS)
     return {"ok": True, "settings": _settings()}
 
@@ -268,6 +340,7 @@ async def setup_config(request: Request, response: Response, payload: LocalSetti
 async def setup_check(request: Request, response: Response):
     require_personal(request, _scope)
     response.headers.update(PRIVATE_HEADERS)
+    await runtime.ensure_pipeline()
     if runtime.notes_config_error:
         raise HTTPException(503, "sink configuration invalid")
     if runtime.notes is None:
@@ -279,6 +352,48 @@ async def setup_check(request: Request, response: Response):
     if not result.get("ok"):
         raise HTTPException(503, "sink unavailable")
     return {"ok": True}
+
+
+@app.post("/setup/check-ai")
+async def setup_check_ai(request: Request, response: Response):
+    require_personal(request, _scope)
+    response.headers.update(PRIVATE_HEADERS)
+    try:
+        cfg = model_config("LLM")
+    except ValueError:
+        raise HTTPException(422, "invalid AI configuration", headers=PRIVATE_HEADERS) from None
+    if not cfg.enabled:
+        raise HTTPException(400, "AI is not fully configured", headers=PRIVATE_HEADERS)
+    started = time.monotonic()
+    client = runtime.client
+    owned = client is None
+    if owned:
+        client = httpx.AsyncClient(timeout=15, trust_env=False, follow_redirects=False)
+    try:
+        async with asyncio.timeout(15):
+            await OpenAICompatibleClient(client, cfg).complete(
+                [{"role": "user", "content": "ping"}], max_tokens=1,
+            )
+    except (httpx.HTTPError, TimeoutError, KeyError, IndexError, TypeError, ValueError):
+        raise HTTPException(503, "AI endpoint unavailable", headers=PRIVATE_HEADERS) from None
+    finally:
+        if owned:
+            await client.aclose()
+    return {"ok": True, "model": cfg.model, "latency_ms": int((time.monotonic() - started) * 1000)}
+
+
+@app.get("/api/v1/admin/taxonomy")
+async def admin_taxonomy(request: Request, response: Response):
+    require_personal(request, _scope)
+    response.headers.update(PRIVATE_HEADERS)
+    if runtime.notes is None or runtime.notes_config_error:
+        return {"paths": [], "tags": []}
+    try:
+        async with asyncio.timeout(5):
+            taxonomy = await runtime.notes.list_taxonomy()
+    except Exception:
+        return {"paths": [], "tags": []}
+    return {"paths": list(taxonomy.paths)[:200], "tags": list(taxonomy.tags)[:200]}
 
 
 @app.post("/api/v1/ingest", status_code=202)

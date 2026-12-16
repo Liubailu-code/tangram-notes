@@ -136,3 +136,53 @@ class LocalModeConsoleTests(unittest.IsolatedAsyncioTestCase):
             json={"note_sink": "markdown_vault", "ai_model": "bad\nKEY=1"},
         )
         self.assertEqual(bad.status_code, 422)
+
+    async def test_changing_active_service_url_requires_a_new_key(self):
+        with patch.dict("os.environ", {"AI_BASE_URL": "https://old.example/v1", "AI_MODEL": "model",
+                                      "MEMOS_BASE_URL": "https://notes.example", "MEMOS_API_TOKEN": "fixture"}):
+            for field in ("ai_base_url", "memos_base_url"):
+                changed = await self.client.post("/setup/config", json={field: "https://new.example/v1"})
+                self.assertEqual(changed.status_code, 422)
+                self.assertEqual(changed.json()["detail"], "new service key required")
+            self.assertFalse(self.env_file.exists())
+            same = await self.client.post("/setup/config", json={"ai_base_url": "https://old.example/v1/"})
+            self.assertEqual(same.status_code, 200)
+            updated = await self.client.post("/setup/config", json={
+                "ai_base_url": "https://new.example/v1", "ai_api_key": "new-fixture",
+            })
+            self.assertEqual(updated.status_code, 200)
+            self.assertNotIn("new-fixture", updated.text)
+            self.assertEqual(load_env(self.env_file)["AI_API_KEY"], "new-fixture")
+
+    async def test_local_taxonomy_and_ai_check_endpoints(self):
+        taxonomy = await self.client.get("/api/v1/admin/taxonomy")
+        self.assertEqual(taxonomy.status_code, 200)
+        self.assertEqual(taxonomy.json(), {"paths": [], "tags": []})
+
+        ai_unconfigured = await self.client.post("/setup/check-ai")
+        self.assertEqual(ai_unconfigured.status_code, 400)
+
+    async def test_partial_settings_keep_other_backends_and_report_effective_capabilities(self):
+        with patch.dict("os.environ", {
+            "MEMOS_BASE_URL": "https://memo.example",
+            "JOPLIN_NOTEBOOK_ID": "a" * 32,
+            "LLM_BASE_URL": "https://model.example", "LLM_MODEL": "override",
+            "ASR_MODE": "cloud", "ASR_MODEL": "transcriber", "ASR_API_KEY": "asr-fixture", "ASR_BASE_URL": "",
+        }):
+            result = await self.client.post("/setup/config", json={"ai_model": "fallback"})
+            self.assertEqual(result.status_code, 200, result.text)
+            settings = result.json()["settings"]
+            self.assertEqual(settings["vault_path"], str(self.directory / "vault"))
+            self.assertEqual(settings["memos_base_url"], "https://memo.example")
+            self.assertEqual(settings["joplin_notebook_id"], "a" * 32)
+            self.assertEqual(load_env(self.env_file), {"AI_MODEL": "fallback"})
+            setup = (await self.client.get("/setup")).json()
+            self.assertTrue(setup["settings_editable"])
+            self.assertTrue(setup["ai_enabled"])
+            self.assertEqual(setup["ai_model"], "override")
+            self.assertEqual(setup["asr_mode"], "disabled")
+            with patch.dict("os.environ", {"ASR_BASE_URL": "https://asr.example", "CONSOLE_SETTINGS_READ_ONLY": "1"}):
+                response = await self.client.get("/setup")
+                self.assertEqual(response.json()["asr_mode"], "cloud")
+                self.assertFalse(response.json()["settings_editable"])
+                self.assertNotIn("asr-fixture", response.text)

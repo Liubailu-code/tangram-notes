@@ -6,7 +6,7 @@ import re
 import warnings
 
 import httpx
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .core.organizer import organize
 from .extractors.audio import TranscriptionError
@@ -40,8 +40,13 @@ def normalize_image(data):
                 image.verify()
             with Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP"]) as image:
                 image.thumbnail((2560, 2560))
+                normalized = ImageOps.exif_transpose(image)
+                if normalized.has_transparency_data:
+                    rgba = normalized.convert("RGBA")
+                    normalized = Image.new("RGB", rgba.size, "white")
+                    normalized.paste(rgba, mask=rgba.getchannel("A"))
                 with io.BytesIO() as output:
-                    image.convert("RGB").save(output, "JPEG", quality=90)
+                    normalized.convert("RGB").save(output, "JPEG", quality=90)
                     return output.getvalue()
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError,
             Image.DecompressionBombError, Image.DecompressionBombWarning):
@@ -118,7 +123,7 @@ async def process(job, client, notes, llm, vlm, media_enabled, *, checkpoint=Non
                 res = await client.post("http://media:8010/transcribe", json={"url": url}, timeout=1250)
                 res.raise_for_status()
                 video = res.json()
-                if text := video.get("text"):
+                if isinstance(video, dict) and isinstance(video.get("text"), str) and (text := video["text"].strip()):
                     sections.extend(("## 视频字幕或转写", literal(text)))
                     evidence = f"{evidence}\n{text}" if evidence else text
                 else:
@@ -177,7 +182,8 @@ async def process(job, client, notes, llm, vlm, media_enabled, *, checkpoint=Non
                 job["note_tags"] = note.tags
             job["group_count"] = 1
             job["group_reason"] = "structured organizer"
-            image_sections = [section for section in sections if section.startswith("![截图]")]
+            # An explicit video URL may not be present in the caption or transcript.
+            sources = [section for section in sections if section.startswith(("![截图]", "## 视频来源\n"))]
             body = [f"# {job.get('note_title') or note.title}"]
             if note.summary:
                 body.extend((f"> {note.summary}", ""))
@@ -186,7 +192,7 @@ async def process(job, client, notes, llm, vlm, media_enabled, *, checkpoint=Non
                 body.extend(("", "## 关联笔记", "\n".join(f"- {link}" for link in note.related)))
             body.extend(("", "<details><summary>原始素材（未整理）</summary>", "", literal(evidence),
                           "", "</details>"))
-            sections = body + image_sections
+            sections = body + sources
         else:
             summary = await llm.run(
                 "Summarize only the supplied evidence in Chinese with key points. "
@@ -206,5 +212,5 @@ async def process(job, client, notes, llm, vlm, media_enabled, *, checkpoint=Non
     if checkpoint is not None:
         await checkpoint(job, warning)
     if label := job.get("revision_label"):
-        sections.insert(0, f"> {label}. Previous notes were retained.")
+        sections.insert(0, f"> {label}。原笔记已保留。")
     return await notes.create(job, "\n\n".join(sections)), warning

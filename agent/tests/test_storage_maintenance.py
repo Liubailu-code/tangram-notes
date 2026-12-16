@@ -10,8 +10,8 @@ from threading import Event
 from unittest.mock import patch
 from uuid import uuid4
 
-import asyncpg
 
+from postgres_fixture import isolated_pool
 from app import store
 from app.core.revisions import REGROUP_WINDOW_SECONDS
 from app.stores.base import AssetSpool, run_asset_sweep
@@ -132,17 +132,7 @@ class SQLiteMaintenanceTests(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(os.getenv("TEST_POSTGRES") == "1", "requires isolated test PostgreSQL")
 class PostgresMaintenanceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        config = dict(host=os.getenv("POSTGRES_HOST", "postgres"), port=int(os.getenv("POSTGRES_PORT", "5432")),
-                      user=os.environ["POSTGRES_USER"], password=os.environ["POSTGRES_PASSWORD"],
-                      database=os.environ["POSTGRES_DB"])
-        self.admin = await asyncpg.connect(**config)
-        self.addAsyncCleanup(self.admin.close)
-        schema = f"fixture_{uuid4().hex}"
-        await self.admin.execute(f"CREATE SCHEMA {schema}")
-        self.addAsyncCleanup(self.admin.execute, f"DROP SCHEMA {schema} CASCADE")
-        self.pool = await asyncpg.create_pool(**config, min_size=1, max_size=2,
-                                             server_settings={"search_path": schema})
-        self.addAsyncCleanup(self.pool.close)
+        self.pool = await self.enterAsyncContext(isolated_pool())
 
     async def test_upgrade_preserves_legacy_images_and_allows_new_ingest(self):
         await self.pool.execute((MIGRATIONS / "postgres" / "0001_capture_schema.sql").read_text())

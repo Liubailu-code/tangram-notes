@@ -15,6 +15,7 @@ import httpx
 import yaml
 from PIL import Image
 
+from postgres_fixture import isolated_pool
 from app import store
 from app.contracts import MAX_BODY, Capture, prepare, video_url
 from app.main import app
@@ -317,7 +318,7 @@ class SQLiteBatchTests(unittest.IsolatedAsyncioTestCase):
 class PostgresTests(unittest.IsolatedAsyncioTestCase):
     async def test_regroup_keeps_old_revision_until_completion(self):
         session = f"qq:FriendMessage:{uuid4()}"
-        async with await store.connect() as pool:
+        async with isolated_pool() as pool:
             await store.initialize(pool)
             image = base64.b64encode(png()).decode()
             capture = prepare(Capture(images=[image, image], reply_to=session), gateway=True)
@@ -352,7 +353,7 @@ class PostgresTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_move_targets_one_note_and_preserves_archive_on_error(self):
         session = f"qq:FriendMessage:{uuid4()}"
-        async with await store.connect() as pool:
+        async with isolated_pool() as pool:
             await store.initialize(pool)
             row, _ = await store.submit(pool, prepare(Capture(text="fixture", reply_to=session), gateway=True))
             job_id = row["id"]
@@ -382,7 +383,7 @@ class PostgresTests(unittest.IsolatedAsyncioTestCase):
                 await pool.execute("DELETE FROM capture_jobs WHERE id=$1", job_id)
 
     async def test_archive_plan_survives_lease_replacement(self):
-        async with await store.connect() as pool:
+        async with isolated_pool() as pool:
             await store.initialize(pool)
             capture = prepare(Capture(text=str(uuid4())), gateway=False)
             row, _ = await store.submit(pool, capture)
@@ -404,7 +405,7 @@ class PostgresTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_batch_concurrent_caption_receipts(self):
         session = f"qq:FriendMessage:{uuid4()}"
-        async with await store.connect() as pool:
+        async with isolated_pool() as pool:
             await store.initialize(pool)
             image = prepare(Capture(images=[base64.b64encode(png()).decode()], reply_to=session), gateway=True)
             first, _ = await store.submit(pool, image)
@@ -419,7 +420,7 @@ class PostgresTests(unittest.IsolatedAsyncioTestCase):
             await pool.execute("DELETE FROM capture_jobs WHERE id=$1", first["id"])
 
     async def test_concurrent_submission_expired_lease_and_callback(self):
-        async with await store.connect() as pool:
+        async with isolated_pool() as pool:
             await store.initialize(pool)
             capture = prepare(Capture(text=str(uuid4()), reply_to="qq:FriendMessage:fixture"), gateway=True)
             receipts = await asyncio.gather(*(store.submit(pool, capture) for _ in range(6)))

@@ -42,7 +42,13 @@ class LiteBatchTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(job["state"], "succeeded", job)
                         note = root / "vault" / job["document_id"]
                         self.assertEqual(note.parent.name, "Inbox")
-                        self.assertIn(message, note.read_text(encoding="utf-8"))
+                        contents = note.read_text(encoding="utf-8")
+                        self.assertIn(message, contents)
+                        self.assertEqual(job["document_path"], "Inbox")
+                        self.assertTrue(job["document_title"], job)
+                        self.assertIn(f"\ntitle: {job['document_title']}\n", contents)
+                        self.assertEqual(job["documents"][0]["title"], job["document_title"])
+                        self.assertEqual(job["documents"][0]["path"], job["document_path"])
 
     async def test_worker_writes_one_note_and_sends_one_notice(self):
         await self.check_capture(split=False)
@@ -107,7 +113,7 @@ class LiteBatchTests(unittest.IsolatedAsyncioTestCase):
                                     **capture, "images": [base64.b64encode(png()).decode()] * (2 if split or regroup else 1),
                                 })
                                 second = await api.post("/api/v1/ingest", headers=headers, json={
-                                    **capture, "text": "Caption for the screenshot.",
+                                    **capture, "text": ("# 项目复盘\n" if regroup else "") + "Caption for the screenshot.",
                                 })
                                 self.assertEqual((first.status_code, second.status_code), (202, 202))
                                 job_id = first.json()["id"]
@@ -152,11 +158,14 @@ class LiteBatchTests(unittest.IsolatedAsyncioTestCase):
 
         status = await correct("split")
         self.assertEqual(status["group_reason"], "manual_split")
+        self.assertEqual([note["title"] for note in status["documents"]],
+                         ["项目复盘 - 第 1 篇", "项目复盘 - 第 2 篇"])
         self.assertEqual([note["note_index"] for note in status["documents"]], [1, 2])
         first_revision = [root / "vault" / note["document_id"] for note in status["documents"]]
         self.assertTrue(all(note.is_file() for note in first_revision))
         status = await correct("merge")
         self.assertEqual(status["group_reason"], "manual_merge")
+        self.assertEqual(status["document_title"], "项目复盘 - 合并版")
         self.assertEqual(status["group_count"], 1)
         self.assertTrue(all(note.is_file() for note in first_revision))
         self.assertIn("Edited by user.", original.read_text(encoding="utf-8"))

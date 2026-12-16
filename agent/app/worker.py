@@ -28,7 +28,8 @@ async def notify(pool, client, token):
     if not token or not (notice := await store.claim_notice(pool)):
         return False
     if await deliver_notice(client, token, notice):
-        await pool.execute("UPDATE capture_jobs SET notified_at=now() WHERE id=$1", notice["id"])
+        await pool.execute("UPDATE capture_jobs SET notified_at=now() WHERE id=$1 AND state=$2 AND notify_after IS NOT NULL",
+                           notice["id"], notice["state"])
     return True
 
 

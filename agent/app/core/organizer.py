@@ -15,6 +15,17 @@ MAX_TAGS = 12
 MAX_RELATED = 2
 
 
+def capture_title(job) -> str:
+    # Only promote an explicit Markdown heading to public note metadata.
+    # Ordinary prose, URLs and transcriptions stay in the note body.
+    heading = re.match(r"^#{1,6}[ \t]+([^\r\n]+)", job.get("original_text", ""))
+    if heading:
+        text = re.sub(r"[^\w .\-，。！？、（）·]+", " ", heading[1]).strip(" .-")
+        if text:
+            return text[:80].rstrip()
+    return f"Capture {job['created_at']:%Y-%m-%d %H%M%S} {str(job['id'])[:6]}"
+
+
 def _clean_text(value: Any, limit: int) -> str:
     return re.sub(r"[\x00\r\n]+", " ", str(value or "")).strip()[:limit]
 

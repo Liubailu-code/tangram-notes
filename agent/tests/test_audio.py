@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 from fastapi import HTTPException
 
+from postgres_fixture import isolated_pool
 from app import store as postgres
 from app.contracts import Capture, prepare
 from app.entrypoints import lite_app
@@ -167,7 +168,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
 class PostgresVoiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_voice_capture_hydrates_spooled_asset(self):
         capture = prepare(Capture(audio=encoded(wav()), text=str(uuid4())), gateway=False)
-        async with await postgres.connect() as pool:
+        async with isolated_pool() as pool:
             await postgres.initialize(pool)
             row, duplicate = await postgres.submit(pool, capture)
             self.assertFalse(duplicate)

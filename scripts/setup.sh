@@ -33,11 +33,12 @@ else
 fi
 
 set_env() {
-  local key="$1" value="$2" escaped
+  local key="$1" value="$2" escaped temporary
   escaped=$(printf '%s' "$value" | sed 's/[&#\\]/\\&/g')
   if grep -qE "^${key}=" .env; then
-    sed -i.bak -E "s#^${key}=.*#${key}=${escaped}#" .env
-    rm -f .env.bak
+    temporary=$(mktemp .env.tmp.XXXXXX)
+    sed -E "s#^${key}=.*#${key}=${escaped}#" .env > "$temporary"
+    mv "$temporary" .env
   else
     printf '\n%s=%s\n' "$key" "$value" >> .env
   fi
@@ -50,6 +51,40 @@ ensure_secret() {
   if [[ -z "$current" || "$current" == CHANGE_ME ]]; then
     set_env "$1" "$(secret)"
   fi
+}
+
+prepare_lite_dirs() {
+  local vault_path uid gid path
+  vault_path=$(env_value MARKDOWN_VAULT_HOST_PATH)
+  vault_path=${vault_path:-./data/vault}
+  if [[ "$(uname -s)" != Linux ]]; then
+    mkdir -p -- "$vault_path" data/agent-lite
+    return
+  fi
+  # Keep explicit IDs. A file produced by configure.py may lack both keys.
+  uid=$(env_value NOTE_AGENT_UID)
+  gid=$(env_value NOTE_AGENT_GID)
+  if [[ -z "$uid" ]]; then
+    uid=$(id -u)
+    [[ "$uid" != 0 ]] || uid=${SUDO_UID:-10001}
+    set_env NOTE_AGENT_UID "$uid"
+  fi
+  if [[ -z "$gid" ]]; then
+    gid=$(id -g)
+    [[ "$gid" != 0 ]] || gid=${SUDO_GID:-10001}
+    set_env NOTE_AGENT_GID "$gid"
+  fi
+  if [[ ! "$uid:$gid" =~ ^[0-9]+:[0-9]+$ ]]; then
+    echo 'NOTE_AGENT_UID and NOTE_AGENT_GID must be numeric IDs.' >&2
+    return 1
+  fi
+  for path in "$vault_path" data/agent-lite; do
+    [[ ! -d "$path" ]] || continue
+    mkdir -p -- "$path"
+    if [[ "$(id -u)" == 0 ]]; then
+      chown -h -- "$uid:$gid" "$path"
+    fi
+  done
 }
 
 prepare_full_dirs() {
@@ -92,13 +127,9 @@ if [[ "$route" == lite ]]; then
       set_env AI_MODEL "$ai_model"
     fi
   fi
-  if [[ "$fresh" == 1 && "$(uname -s)" == Linux && "$(id -u)" != 0 ]]; then
-    set_env NOTE_AGENT_UID "$(id -u)"
-    set_env NOTE_AGENT_GID "$(id -g)"
-  fi
-  vault_path=$(env_value MARKDOWN_VAULT_HOST_PATH)
-  mkdir -p -- "${vault_path:-./data/vault}" data/agent-lite
+  prepare_lite_dirs
   compose=(docker compose)
+  start=(up -d)
 else
   for key in SIYUAN_ACCESS_AUTH_CODE POSTGRES_PASSWORD REDIS_PASSWORD INTERNAL_API_TOKEN GATEWAY_API_TOKEN ASTRBOT_CALLBACK_TOKEN; do
     ensure_secret "$key"
@@ -126,6 +157,15 @@ else
   fi
   prepare_full_dirs
   compose=(docker compose -f deploy/compose.full.yml)
+  start=(up -d --build local-ingress agent-worker)
+  if [[ "$(env_value NOTE_SINK)" != markdown_vault ]]; then
+    if [[ -z "$(env_value SIYUAN_API_TOKEN)" ]]; then
+      start=(up -d postgres redis siyuan local-ingress)
+      echo 'Set SIYUAN_API_TOKEN in .env after opening http://127.0.0.1:6806/, then rerun setup.sh full.'
+    elif [[ -z "$(env_value SIYUAN_BASE_URL)" || "$(env_value SIYUAN_BASE_URL)" == http://siyuan:6806 ]]; then
+      start+=(siyuan)
+    fi
+  fi
 fi
 
 if ! command -v docker >/dev/null 2>&1; then
@@ -134,6 +174,8 @@ else
   "${compose[@]}" config --quiet
 fi
 printf 'Start with: '
-printf '%q ' "${compose[@]}"
-printf 'up -d\n'
-echo 'Console: http://127.0.0.1:8000/console'
+printf '%q ' "${compose[@]}" "${start[@]}"
+printf '\n'
+if [[ "$route" == lite || " ${start[*]} " == *" agent-worker "* ]]; then
+  echo 'Console: http://127.0.0.1:8000/console'
+fi

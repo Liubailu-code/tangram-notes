@@ -27,21 +27,20 @@
 
 本地验证需要 **Python 3.12**。测试套件使用模拟的思源接口与 HTTP 服务，不会访问真实聊天账号、公网视频或外部大模型接口。
 
-### Linux / macOS
+### macOS / Linux
 
 ```bash
-python -m pip install -r agent/requirements.txt PyYAML
-PYTHONPATH=agent python -m unittest discover -s agent/tests -v
-python -m compileall -q agent/app integrations
-python scripts/repository_audit.py
+python3 -m pip install -r agent/requirements.txt PyYAML
+python3 scripts/run_tests.py -v
+python3 -m compileall -q agent/app integrations
+python3 scripts/repository_audit.py
 ```
 
 ### Windows PowerShell
 
 ```powershell
 python -m pip install -r agent/requirements.txt PyYAML
-$env:PYTHONPATH = 'agent'
-python -m unittest discover -s agent/tests -v
+python scripts/run_tests.py -v
 python -m compileall -q agent/app integrations
 python scripts/repository_audit.py
 ```

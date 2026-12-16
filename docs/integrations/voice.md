@@ -1,7 +1,7 @@
 # 语音收录
 
 云端模式适用于 Lite 和 Full：配置 `ASR_BASE_URL`、`ASR_API_KEY` 和 `ASR_MODEL`，
-重启 Worker 后即可收录语音。
+本机保存到 `.env` 后重启服务。容器部署请重新执行 Compose 启动命令，Full 需要同时更新 `agent-api` 和 `agent-worker`，以保持控制台显示与实际转写配置一致。
 HTTP 入口仍为 `POST /api/v1/ingest`，JSON 的 `audio` 字段是 WAV、Ogg 或 MP3 的原始 Base64，
 解码后不超过 5 MiB。每次一条，可带文字，不与图片或视频一起提交。AstrBot 私聊只接受
 已落地到其临时目录中的语音，插件不会自行下载远程音频。
@@ -16,7 +16,7 @@ Full 可在 `.env` 中设置 `ASR_MODE=local`，使用独立的离线语音服�
 ```bash
 docker compose -f deploy/compose.full.yml --profile media build media
 docker compose -f deploy/compose.full.yml --profile media run --rm --no-deps media python -m app.transcribe --prefetch
-docker compose -f deploy/compose.full.yml --profile local-asr up -d --build agent-worker voice-media
+docker compose -f deploy/compose.full.yml --profile local-asr up -d --build agent-api agent-worker voice-media
 ```
 
 可用 `docker compose -f deploy/compose.full.yml --profile local-asr ps voice-media` 查看就绪状态。若显示

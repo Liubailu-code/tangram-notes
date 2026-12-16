@@ -1,4 +1,3 @@
-import asyncio
 import hmac
 import os
 from contextlib import asynccontextmanager
@@ -64,11 +63,21 @@ app.include_router(console_routes(scope, lambda request: PostgresJobStore(
 async def setup(request: Request, response: Response):
     require_personal(request, scope)
     response.headers.update(PRIVATE_HEADERS)
+    sink = os.getenv("NOTE_SINK", "siyuan").strip().lower()
+    model = os.getenv("LLM_MODEL") or os.getenv("AI_MODEL", "")
+    asr_mode = os.getenv("ASR_MODE", "cloud").strip().lower()
+    if asr_mode != "local" and (asr_mode != "cloud" or os.getenv("ASR_CONFIGURED") != "111"):
+        asr_mode = "disabled"
     return {"configured": bool(os.getenv("INTERNAL_API_TOKEN")),
-            "route": "full", "sink": os.getenv("NOTE_SINK", "siyuan").strip().lower(),
+            "route": "full", "sink": sink,
+            "settings_editable": False,
+            "sink_supports_move": sink not in {"joplin", "memos"},
             "check_target": "postgres",
-            "ai_enabled": bool(os.getenv("AI_BASE_URL") or os.getenv("LLM_BASE_URL")),
-            "callback_ready": bool(os.getenv("ASTRBOT_CALLBACK_TOKEN"))}
+            "ai_enabled": bool(model), "ai_model": model,
+            "asr_mode": asr_mode,
+            "media_enabled": os.getenv("MEDIA_ENABLED", "0") == "1",
+            "callback_ready": os.getenv("ASTRBOT_CALLBACK_CONFIGURED") == "1"
+                              or bool(os.getenv("ASTRBOT_CALLBACK_TOKEN"))}
 
 
 @app.post("/setup/check")
@@ -87,15 +96,9 @@ async def ingest(request: Request):
     gateway = scope(request) == "gateway"
     capture = prepare(await capture_body(request), gateway=gateway)
     try:
-        row, duplicate = await store.submit(app.state.pool, capture)
+        row, duplicate = await PostgresJobStore(app.state.pool, app.state.redis).submit(capture)
     except (asyncpg.PostgresError, OSError, TimeoutError):
         raise HTTPException(503, "storage unavailable; retry later") from None
-    if not duplicate:
-        try:
-            async with asyncio.timeout(0.25):
-                await store.wake(app.state.redis)
-        except TimeoutError:
-            pass  # The committed job is also picked up by the database poller.
     result = {"id": str(row["id"]), "state": row["state"], "duplicate": duplicate}
     if "batched" in row:
         result["batched"] = row["batched"]

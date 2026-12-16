@@ -50,6 +50,8 @@ class SiyuanSink:
             )
             response.raise_for_status()
             payload = response.json()
+            if not isinstance(payload, dict):
+                raise NoteSinkError("siyuan_invalid_response")
             if payload.get("code") != 0:
                 raise NoteSinkError("siyuan_rejected")
             return payload.get("data")
@@ -99,15 +101,24 @@ class SiyuanSink:
         await self._resolve_notebook()
         if marker := await self.find_capture(str(job.get("id", ""))):
             return marker
-        paths = await self.call("filetree/getIDsByHPath", json={
-            "notebook": self.notebook, "path": self.path_for(job),
-        })
         expected = self.document_id(job)
-        if expected in (paths or []):
-            return expected
-        if paths:
-            raise NoteSinkError("siyuan_path_conflict")
-        return None
+        _, existing = await self._capture_path(self.path_for(job), expected)
+        return existing
+
+    async def _capture_path(self, path: str, expected: str) -> tuple[str, str | None]:
+        # Titles can repeat, including on the same day. Never treat someone
+        # else's document at the requested path as the target of an update.
+        for candidate in (path, f"{path} - {expected}"):
+            ids = await self.call("filetree/getIDsByHPath", json={
+                "notebook": self.notebook, "path": candidate,
+            })
+            if ids is None or ids == []:
+                return candidate, None
+            if not isinstance(ids, list):
+                raise NoteSinkError("siyuan_invalid_response")
+            if expected in ids:
+                return candidate, expected
+        raise NoteSinkError("siyuan_path_conflict")
 
     async def find_capture(self, capture_id: str) -> str | None:
         try:
@@ -119,7 +130,10 @@ class SiyuanSink:
         blocks = result.get("blocks", []) if isinstance(result, dict) else (result or [])
         for block in blocks:
             if isinstance(block, dict) and block.get("custom-capture-job-id") == capture_id:
-                return str(block.get("id"))
+                document_id = block.get("id")
+                if not isinstance(document_id, str) or not ID_PATTERN.fullmatch(document_id):
+                    raise NoteSinkError("siyuan_invalid_response")
+                return document_id
         return None
 
     async def upload_asset(self, data: bytes, name: str) -> str:
@@ -192,15 +206,14 @@ class SiyuanSink:
         created = self._created_at(note)
         path = f"/{note.path.strip('/') or 'Inbox'}/{created:%Y-%m-%d} {_safe_title(note.title)}"
         expected = note.metadata.get("document_id") or self.document_id({"id": capture_id, "created_at": created})
-        existing = await self.call("filetree/getIDsByHPath", json={"notebook": self.notebook, "path": path}) or []
-        document_id = str(existing[0]) if existing else str(expected)
+        path, existing = await self._capture_path(path, expected)
         if existing:
-            await self.call("block/updateBlock", json={"id": document_id, "dataType": "markdown",
-                                                        "data": note.markdown, "type": "markdown"})
-        else:
-            document_id = str(await self.call("filetree/createDocWithMd", json={
-                "notebook": self.notebook, "path": path, "markdown": note.markdown, "id": expected,
-            }))
+            return existing
+        document_id = await self.call("filetree/createDocWithMd", json={
+            "notebook": self.notebook, "path": path, "markdown": note.markdown, "id": expected,
+        })
+        if not isinstance(document_id, str) or not ID_PATTERN.fullmatch(document_id):
+            raise NoteSinkError("siyuan_invalid_response")
         try:
             await self.call("block/setBlockAttrs", json={"id": document_id,
                                                           "attrs": {"custom-capture-job-id": capture_id}})

@@ -41,7 +41,9 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(f"/console-assets/{asset}")).status_code, 200)
         self.assertEqual((await self.client.get("/console-assets/other.js")).status_code, 422)
         for method, path in (("GET", "/dashboard"), ("GET", "/setup"), ("POST", "/setup/check"),
+                             ("POST", "/setup/check-ai"), ("GET", "/api/v1/admin/taxonomy"),
                              ("POST", "/api/v1/admin/jobs/00000000-0000-0000-0000-000000000001/retry"),
+                             ("POST", "/api/v1/admin/jobs/00000000-0000-0000-0000-000000000001/command"),
                              ("GET", "/api/v1/admin/jobs/00000000-0000-0000-0000-000000000001")):
             self.assertEqual((await self.client.request(method, path)).status_code, 401)
             self.assertEqual((await self.client.request(method, path, headers=self.gateway)).status_code, 403)
@@ -68,6 +70,42 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.store.list_notes(job_id))[0]["document_id"], "fixture")
         self.assertEqual((await self.client.get("/dashboard?state=failed", headers=self.personal)).json(),
                          {"items": []})
+
+    async def test_detail_returns_tag_arrays_and_only_offers_regroup_for_eligible_batches(self):
+        for name, url, images, allowed in (
+            ("single", "", [], False),
+            ("screens", "", [b"first", b"second"], True),
+            ("video", "https://b23.tv/abc", [b"first", b"second"], False),
+        ):
+            with self.subTest(name=name):
+                row, _ = await self.store.submit(("source", url, "", images, name))
+                await self.store.finish(await self.store.claim(), document="Inbox/example.md", tags=("中文", "tag"))
+                endpoint = f"/api/v1/admin/jobs/{row['id']}"
+                detail = (await self.client.get(endpoint, headers=self.personal)).json()
+                self.assertEqual(detail["documents"][0]["tags"], ["中文", "tag"])
+                self.assertEqual(detail["can_regroup"], allowed)
+                if allowed:
+                    with patch("app.web.REGROUP_WINDOW_SECONDS", 0):
+                        expired = await self.client.get(endpoint, headers=self.personal)
+                        self.assertFalse(expired.json()["can_regroup"])
+
+    async def test_admin_command_queues_move_for_succeeded_job(self):
+        job, _ = await self.store.submit(("private move source", "", "", [], "fixture-move"))
+        job_id = job["id"]
+        lease = await self.store.claim()
+        await self.store.save_plan(lease, [(UUID(job_id), [0])])
+        await self.store.save_note(lease, job_id, title="Saved note", path="Inbox", tags=("alpha",),
+                                   warning=None, document="Inbox/Saved.md")
+        await self.store.finish(lease, document="Inbox/Saved.md", title="Saved note", path="Inbox", tags=("alpha",))
+        move = await self.client.post(
+            f"/api/v1/admin/jobs/{job_id}/command",
+            headers=self.personal,
+            json={"command": "move", "path": "Reading/Tech"},
+        )
+        self.assertEqual(move.status_code, 202, move.text)
+        self.assertEqual(move.json(), {"id": job_id, "state": "queued", "command": "move"})
+        row = await self.store.get(job_id)
+        self.assertEqual((row["state"], row["control_command"], row["control_path"]), ("queued", "move", "Reading/Tech"))
 
     async def test_full_console_keeps_setup_and_queries_personal_only(self):
         pool = AsyncMock()

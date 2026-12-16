@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -13,9 +14,16 @@ from app.local_config import load_env  # noqa: E402
 
 
 def main() -> None:
-    config = Path(os.getenv("CONFIG_FILE", ROOT / ".env"))
+    # Resolve relative to the caller before changing to the project directory.
+    # The Lite settings endpoint must write back to the same file we loaded.
+    config = Path(os.getenv("CONFIG_FILE") or ROOT / ".env").expanduser().resolve()
+    os.environ["CONFIG_FILE"] = str(config)
     for name, value in load_env(config).items():
         os.environ.setdefault(name, value)
+    if os.getenv("INTERNAL_API_TOKEN", "").strip().casefold() in {"", "change_me"}:
+        command = shlex.join([sys.executable, str(ROOT / "scripts" / "configure.py"),
+                              "--path", str(config), "--non-interactive"])
+        print(f"尚未设置收录令牌。请运行 {command} 后重启服务，以使用外部收录接口。")
     os.environ.setdefault("CONSOLE_AUTH_MODE", "local")
     if not os.environ.get("AGENT_API_BASE_URL"):
         os.environ["AGENT_API_BASE_URL"] = "http://127.0.0.1:8000"
@@ -24,7 +32,6 @@ def main() -> None:
     os.environ.setdefault("MARKDOWN_VAULT_PATH", str(ROOT / "data" / "vault"))
     os.environ.setdefault("SQLITE_PATH", str(ROOT / "data" / "agent-lite" / "agent.sqlite3"))
     os.environ.setdefault("ASSET_SPOOL_PATH", str(ROOT / "data" / "agent-lite" / "spool"))
-    os.environ.setdefault("CONFIG_FILE", str(config))
     os.chdir(ROOT)
     import uvicorn
     if os.getenv("ASTRBOT_ENABLED") == "1":

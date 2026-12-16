@@ -122,9 +122,11 @@ class NoteCapture(Star):
                 raise ValueError
         except (ValueError, KeyError, AttributeError, TypeError):
             raise web.HTTPBadRequest() from None
-        if job_id in self.received:
+        # A manual retry can succeed after the same job has already reported failure.
+        receipt = (job_id, state)
+        if receipt in self.received:
             return web.json_response({"ok": True})
-        if job_id in self.receiving:
+        if receipt in self.receiving:
             raise web.HTTPServiceUnavailable()
         if state == "succeeded":
             title = str(data.get("document_title") or "")
@@ -152,15 +154,15 @@ class NoteCapture(Star):
             message = "收录处理失败，请检查服务日志。"
         if state == "succeeded" and data.get("warning"):
             message += " 部分分析未完成，已在笔记里标注。"
-        self.receiving.add(job_id)
+        self.receiving.add(receipt)
         try:
             async with asyncio.timeout(10):
                 delivered = await self.context.send_message(reply_to, MessageChain().message(message))
             if delivered is False:
                 raise web.HTTPServiceUnavailable()
-            self.received.append(job_id)
+            self.received.append(receipt)
         finally:
-            self.receiving.discard(job_id)
+            self.receiving.discard(receipt)
         return web.json_response({"ok": True})
 
     @filter.event_message_type(filter.EventMessageType.PRIVATE_MESSAGE, priority=100)

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import httpx
 
+from ..core.organizer import capture_title
 from .base import Note, NoteSinkError
 from .joplin import JoplinSink
 from .markdown_vault import MarkdownVaultSink
@@ -58,11 +60,13 @@ class PipelineSink:
         return await self._run(self.sink.upload_asset(image, f"capture-{digest}.jpg"))
 
     async def create(self, job, markdown):
+        title = job.get("note_title") or capture_title(job)
+        path = job.get("note_path") or "Inbox"
         note = Note(
-            title=job.get("note_title") or f"Capture {job['created_at']:%Y-%m-%d %H%M}",
+            title=title,
             markdown=markdown,
             capture_id=str(job["id"]),
-            path=job.get("note_path") or "Inbox",
+            path=path,
             tags=tuple(job.get("note_tags") or ()),
             metadata={
                 "attachments": tuple(job.get("native_attachments", ())),
@@ -70,7 +74,9 @@ class PipelineSink:
                 "document_id": self._document_id(job),
             },
         )
-        return await self._run(self.sink.upsert_note(note, str(job["id"])))
+        document = await self._run(self.sink.upsert_note(note, str(job["id"])))
+        job.update(note_title=title, note_path=path)
+        return document
 
     async def move_note(self, capture_id, document, path):
         if isinstance(self.sink, SiyuanSink):
@@ -87,16 +93,23 @@ class PipelineSink:
         return None
 
 
-def create_sink(client: httpx.AsyncClient, *, name: str | None = None) -> PipelineSink:
-    sink_name = (name if name is not None else os.getenv("NOTE_SINK") or "markdown_vault").strip().lower()
+def create_sink(client: httpx.AsyncClient, *, name: str | None = None,
+                env: Mapping[str, str] | None = None) -> PipelineSink:
+    source = os.environ if env is None else env
+    sink_name = (name if name is not None else source.get("NOTE_SINK") or "markdown_vault").strip().lower()
     if sink_name == "siyuan":
-        sink = SiyuanSink(client)
+        sink = SiyuanSink(client, base_url=source.get("SIYUAN_BASE_URL") or "http://siyuan:6806",
+                          token=source.get("SIYUAN_API_TOKEN", ""),
+                          notebook=source.get("SIYUAN_DEFAULT_NOTEBOOK_ID", ""))
     elif sink_name == "joplin":
-        sink = JoplinSink(client)
+        sink = JoplinSink(client, base_url=source.get("JOPLIN_BASE_URL", "http://127.0.0.1:41184"),
+                          token=source.get("JOPLIN_API_TOKEN", ""),
+                          notebook_id=source.get("JOPLIN_NOTEBOOK_ID", ""))
     elif sink_name == "memos":
-        sink = MemosSink(client)
+        sink = MemosSink(client, base_url=source.get("MEMOS_BASE_URL", ""),
+                         token=source.get("MEMOS_API_TOKEN", ""))
     elif sink_name == "markdown_vault":
-        sink = MarkdownVaultSink(Path(os.getenv("MARKDOWN_VAULT_PATH", "data/vault")).expanduser())
+        sink = MarkdownVaultSink(Path(source.get("MARKDOWN_VAULT_PATH", "data/vault")).expanduser())
     else:
         raise ValueError("unsupported NOTE_SINK")
     return PipelineSink(sink)

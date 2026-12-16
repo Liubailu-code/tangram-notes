@@ -65,7 +65,7 @@ async def submit(pool, capture):
         duplicate = await connection.fetchrow("""SELECT id,state FROM capture_jobs WHERE digest=$1
             UNION ALL SELECT j.id,j.state FROM capture_receipts r
             JOIN capture_jobs j ON j.id=r.batch_id WHERE r.digest=$1 LIMIT 1""", digest)
-        if duplicate:
+        if duplicate and (duplicate["state"] != "failed" or not images and audio is None):
             return duplicate, True
 
         spool = asset_spool()
@@ -76,6 +76,10 @@ async def submit(pool, capture):
             asset = await asyncio.to_thread(spool.put, audio)
             audio_ref = asset.digest
             assets.append(asset)
+        if duplicate:
+            # Restore expired files for a manual retry without changing the batch or its receipts.
+            await _register_assets(connection, assets)
+            return duplicate, True
         now = await connection.fetchval("SELECT clock_timestamp()")
         image_batch = bool(reply_to and not url and refs)
         if reply_to and not url and audio is None:
@@ -206,25 +210,24 @@ async def claim(pool):
                FROM next WHERE j.id=next.id RETURNING j.*""",
             uuid4(),
         )
-        if row is None:
-            return None
-        hydrated = dict(row)
-        if hydrated["control_command"] == "move":
-            return hydrated
-        if hydrated["audio_ref"]:
-            hydrated["audio"] = await asyncio.to_thread(asset_spool().get, hydrated["audio_ref"])
-        try:
-            refs = json.loads(hydrated.get("image_refs") or "[]")
-        except (TypeError, json.JSONDecodeError):
-            refs = []
-        legacy_images = hydrated.get("images")
-        spool = asset_spool()
-        hydrated["images"] = [spool.get(ref) for ref in refs]
-        if not refs and legacy_images:
-            # Rows created before the spool migration can still be read while
-            # they drain; new rows never write this legacy column.
-            hydrated["images"] = list(legacy_images)
+    # Commit the lease before file I/O so other workers are not held up by the spool.
+    if row is None:
+        return None
+    hydrated = dict(row)
+    if hydrated["control_command"] == "move":
         return hydrated
+    try:
+        refs = json.loads(hydrated.get("image_refs") or "[]")
+    except (TypeError, json.JSONDecodeError):
+        hydrated["asset_error"] = "invalid_asset_reference"
+        return hydrated
+    legacy_images = hydrated.get("images")
+    await asset_spool().load_assets(hydrated, refs)
+    if not refs and legacy_images:
+        # Rows created before the spool migration can still be read while
+        # they drain; new rows never write this legacy column.
+        hydrated["images"] = list(legacy_images)
+    return hydrated
 
 
 async def finish(pool, job, *, document=None, warning=None, error=None, retry=True,

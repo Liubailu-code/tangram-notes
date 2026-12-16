@@ -1,10 +1,24 @@
-"""Small, dependency-free helpers for the local Python deployment."""
+"""Dependency-free configuration helpers shared with the setup wizard."""
 
 from __future__ import annotations
 
 import os
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def validate_ai_base_url(value: str, prefix: str = "AI") -> None:
+    """Apply the same endpoint policy in the setup wizard and the worker."""
+    if not value:
+        return
+    parts = urlsplit(value)
+    if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None
+            or parts.password is not None or parts.query or parts.fragment or parts.port == 0
+            or "\\" in value or any(ord(char) <= 32 for char in value)):
+        raise ValueError(f"invalid {prefix} base URL")
+    if parts.scheme == "http" and parts.hostname not in {"127.0.0.1", "localhost", "::1", "host.docker.internal"}:
+        raise ValueError(f"invalid {prefix} base URL: HTTPS is required outside loopback")
 
 
 def load_env(path: str | os.PathLike[str]) -> dict[str, str]:
@@ -23,12 +37,17 @@ def load_env(path: str | os.PathLike[str]) -> dict[str, str]:
     return values
 
 
-def update_env_file(path: str | os.PathLike[str], updates: dict[str, str]) -> None:
+def validate_env_values(updates: dict[str, str]) -> None:
+    """Each value must fit on a single line and work in os.environ."""
     for name, value in updates.items():
         if not name or not name.isidentifier():
             raise ValueError(f"invalid env key: {name!r}")
-        if "\n" in value or "\r" in value:
-            raise ValueError(f"newlines are not allowed in {name}")
+        if "\x00" in value or (value and value.splitlines() != [value]):
+            raise ValueError(f"invalid configuration value for {name}")
+
+
+def update_env_file(path: str | os.PathLike[str], updates: dict[str, str]) -> None:
+    validate_env_values(updates)
     file = Path(path).expanduser()
     file.parent.mkdir(parents=True, exist_ok=True)
     lines = file.read_text(encoding="utf-8-sig").splitlines() if file.exists() else []

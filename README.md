@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](agent/requirements.txt)
 
-[为什么做它](#为什么做-tangram-notes) · [核心体验](#核心体验) · [快速开始](#快速开始) · [AI 与收录入口](#ai-配置与收录入口) · [部署手册](docs/note-agent-stack.md)
+[为什么做它](#为什么做-tangram-notes) · [核心体验](#核心体验) · [快速开始](#快速开始) · [AI 与收录入口](#ai-配置与收录入口) · [架构与数据流](docs/architecture.md) · [部署手册](docs/note-agent-stack.md)
 
 </div>
 
@@ -66,24 +66,32 @@ python3 -m venv .venv
 .venv/bin/python scripts/run_local.py
 ```
 
-配置向导 `configure.py` 会带你选好笔记目录和 AI（AI 可以直接回车跳过），生成本地 `.env` 并默认开启**本机免密控制台**。
+首次运行 `configure.py` 时，一路回车即可将笔记保存到 `data/vault`，跳过 AI 和聊天机器人。向导会在仓库根目录生成 `.env`，默认开启**本机免密控制台**。如果已有 `.env`，向导会保留原来的控制台验证方式。
 
 服务启动后，浏览器打开 [http://127.0.0.1:8000/](http://127.0.0.1:8000/)：
-1. 在首页「快速测试收录」里随便贴一段文字或选一张截图点提交；
-2. 等状态变成「已归档」，就可以在 `data/vault/Inbox`（或你指定的 Obsidian 目录）里看到整理好的 Markdown 笔记。
+1. 在首页「快速收录」里粘贴一段文字或选择一张截图，点击「提交收录」。
+2. 等状态变成「已归档」，打开 `data/vault/Inbox` 或自选笔记库的 `Inbox` 目录查看 Markdown 笔记。
 
-> **随时调整配置**：之后想切换笔记后端、改目录或补填 AI Key，既可以直接在控制台的「连接检查 → 本机配置」里修改保存（对后续新任务立即生效），也可以重新运行 `scripts/configure.py`。如果只想补齐缺失的本机密钥而不改动已有 AI 配置，运行 `python scripts/configure.py --non-interactive` 即可。
+在「配置中心」切换笔记后端、修改目录或填写 AI Key，点击「保存配置」后对新任务生效。也可以重新运行 `.venv/bin/python scripts/configure.py`，再重启服务。只想补齐缺失的默认值和本机令牌时，运行 `.venv/bin/python scripts/configure.py --non-interactive`，已有 AI 配置保持不变。
+
+日常收录有几个快捷用法。
+
+- 直接粘贴截图，按 `Ctrl + Enter` 或 `⌘ + Enter` 提交。收到任务编号即可继续输入，其他收录标签中的草稿会保留到当前页面关闭或刷新。
+- 没有开启 AI 时，文字首行写成 `# 项目复盘` 即可指定笔记标题。省略标题时，默认用收录时间和任务编号前缀命名。
+- 「任务队列」按批次查进度，「归档笔记」按篇查标题、路径和标签。两处都能搜索全部历史记录。多图任务可在收录后 48 小时内拆分或合并，旧版笔记仍保留在笔记库。
 
 ### 方式二：Docker Lite（轻量容器）
 
-如果电脑上已经装了 Docker 和 Compose v2，可以用同一套轻量化应用跑在容器里：
+安装 Docker 和 Compose v2 后，在仓库根目录执行以下命令。初始化脚本使用 OpenSSL 或 Python 3 生成令牌，创建 SQLite 和笔记目录，并在 Linux 上补齐容器运行所需的用户 ID 和组 ID。
 
 ```bash
-python scripts/configure.py
+bash scripts/setup.sh lite
 docker compose up -d
 ```
 
-启动后访问 [http://127.0.0.1:8000/](http://127.0.0.1:8000/)（容器模式下控制台使用 `.env` 里的 `INTERNAL_API_TOKEN` 解锁）。需要同时开启聊天机器人时，加上 `im` profile：
+打开 [http://127.0.0.1:8000/](http://127.0.0.1:8000/)，输入宿主机 `.env` 中的 `INTERNAL_API_TOKEN`，点击「解锁工作台」。容器模式的配置只读。要换笔记目录，请修改宿主机 `.env` 中的 `MARKDOWN_VAULT_HOST_PATH`，确认目录可写后重新运行 `docker compose up -d`。容器内的挂载路径固定为 `/notes`。
+
+需要同时开启聊天机器人时，加上 `im` profile：
 
 ```bash
 docker compose --profile im up -d
@@ -114,13 +122,13 @@ docker compose -f docker-compose.yml -f compose.dev.yml up -d --build
 | 硅基流动 | `https://api.siliconflow.cn/v1` | `deepseek-ai/DeepSeek-V3` |
 | Ollama（本机） | `http://127.0.0.1:11434/v1` | `qwen2.5:7b` |
 
-交互配置完成后，向导会自动发一条极简请求帮你测试 AI 是否联通；即使暂时连不上，配置也会正常保存，不会卡住启动流程。
+自定义远程 AI 服务请使用 HTTPS，本机服务可以使用回环 HTTP 地址。切换服务地址时需重新填写密钥。向导先保存配置，再发送一条简短的测试请求，连接失败也可以稍后重试。
 
 ### 常用入口与收录方式
 
 | 场景 | 入口 / 方式 | 说明 |
 | --- | --- | --- |
-| 网页试录与管理 | `http://127.0.0.1:8000/` | 支持文字和 JPEG / PNG / WebP 截图，查看状态、重试任务、修改本机配置 |
+| 网页试录与管理 | `http://127.0.0.1:8000/` | 支持文字、截图、B 站视频链接和已配置转写的语音，查看状态、重试任务、修改本机配置 |
 | 手机快捷指令 / Webhook | `POST /api/v1/ingest` | 携带请求头 `X-Internal-Token`，支持文字、网页链接、B 站链接、图片与语音 |
 | 查询任务结果 | `GET /api/v1/jobs/{job_id}` | 携带 `X-Internal-Token`，返回归档状态、标题、路径与标签 |
 | 聊天软件私聊收录 | AstrBot 插件 | 支持飞书、企业微信与 QQ；启动后私聊发送 `/bind 配对码` 即可绑定 |
@@ -141,6 +149,8 @@ docker compose -f docker-compose.yml -f compose.dev.yml up -d --build
 ├── integrations/                   # AstrBot 私聊收录与回执插件
 ├── scripts/configure.py            # 跨平台交互配置向导
 ├── scripts/run_local.py            # 免 Docker 本机启动入口
+├── scripts/setup.sh                # Docker Lite / Full 初始化脚本
+├── scripts/run_tests.py            # 临时目录下运行测试
 ├── data/agent-lite/                # 本机 SQLite、附件暂存区（不入库）
 └── data/vault/                     # 默认 Markdown 笔记库（不入库）
 ```
@@ -149,29 +159,31 @@ docker compose -f docker-compose.yml -f compose.dev.yml up -d --build
 
 ## 本地测试与检查
 
-核心测试默认使用模拟后端，不会访问你的真实账号或消耗外部 API 额度：
+创建 Python 3.12 虚拟环境后，运行以下命令。测试入口为配置文件、SQLite、附件和笔记库分配临时路径，默认使用模拟后端。
 
 **macOS / Linux：**
 
 ```bash
-PYTHONPATH=agent .venv/bin/python -m unittest discover -s agent/tests -v
+.venv/bin/python -m pip install -r agent/requirements.txt PyYAML
+.venv/bin/python scripts/run_tests.py -v
 .venv/bin/python scripts/repository_audit.py
 ```
 
 **Windows（PowerShell）：**
 
 ```powershell
-$env:PYTHONPATH = "agent"
-.venv\Scripts\python -m unittest discover -s agent/tests -v
+.venv\Scripts\python -m pip install -r agent\requirements.txt PyYAML
+.venv\Scripts\python scripts/run_tests.py -v
 .venv\Scripts\python scripts/repository_audit.py
 ```
 
-媒体转写、PostgreSQL 集成测试等按需能力在未准备对应环境时会自动跳过。
+仅检查安装和配置流程可运行 `.venv/bin/python scripts/run_tests.py -p test_onboarding.py -v`。PostgreSQL 集成测试和媒体镜像测试默认跳过。[CI](.github/workflows/ci.yml) 使用独立的 PostgreSQL 服务和媒体容器运行这些测试，并验证 Lite 和 Full 均可写入 Markdown。
 
 ---
 
 ## 延伸文档
 
+- [架构、数据流与任务恢复](docs/architecture.md)
 - [Full 服务器部署与安全架构](docs/note-agent-stack.md)
 - [接入 Joplin Desktop](docs/integrations/joplin.md)
 - [接入 Memos](docs/integrations/memos.md)

@@ -1,63 +1,154 @@
 <!doctype html>
 <!--
-  UI icons (Refresh, Sun, Moon, Lock, ChevronDown, Upload, Sparkles):
-  Lucide, copyright (c) 2026 Lucide Icons and Contributors.
-  Permission to use, copy, modify, and/or distribute this software for any
-  purpose with or without fee is hereby granted, provided that the above
-  copyright notice and this permission notice appear in all copies.
-  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
-  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
-  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
-  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
-  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
-  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-
-  Close icon: Feather, copyright (c) 2013-present Cole Bemis.
-  Permission is hereby granted, free of charge, to any person obtaining a copy
-  of this software and associated documentation files (the "Software"), to deal
-  in the Software without restriction, including without limitation the rights
-  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-  copies of the Software, and to permit persons to whom the Software is
-  furnished to do so, subject to the following conditions:
-  The above copyright notice and this permission notice shall be included in all
-  copies or substantial portions of the Software.
-  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-  OUT OF OR IN CONNECTION WITH THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+  UI icons based on Lucide (ISC License, copyright (c) 2026 Lucide Icons and Contributors).
+  Zero-build static console, strict CSP compliant.
 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tangram Notes · 收录控制台</title>
+  <title>Tangram Notes · 知识收录工作台</title>
   <link rel="icon" href="/console-assets/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/console-assets/console.css">
   <script defer src="/console-assets/console.js"></script>
 </head>
 <body>
-  <header class="top">
-    <div class="frame top-inner">
-      <div class="brand-group">
-        <div class="brand">
-          <img src="/console-assets/mark.svg" alt="" width="28" height="28">
-          <span>Tangram Notes</span>
+  <!-- Global Toast Container -->
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Unlock Screen (Token Auth Mode) -->
+  <section id="unlock-wrap" class="unlock-screen">
+    <div class="unlock-backdrop-glow" aria-hidden="true"></div>
+    <div class="unlock-card card">
+      <div class="unlock-brand">
+        <img src="/console-assets/mark.svg" alt="" width="40" height="40">
+        <div>
+          <span class="unlock-brand-name">Tangram Notes</span>
+          <span class="unlock-brand-sub">本地知识收录工作台</span>
+        </div>
+      </div>
+      <div class="unlock-intro">
+        <h1>验证个人访问令牌</h1>
+        <p class="secondary">当前运行在令牌保护模式，请输入 <code>.env</code> 中的 <code>INTERNAL_API_TOKEN</code> 解锁控制台。</p>
+      </div>
+      <p id="unlock-notice" class="notice" role="status" hidden></p>
+      <form id="unlock" class="unlock-form" autocomplete="off" method="post">
+        <label for="token">个人访问令牌</label>
+        <div class="input-with-action">
+          <input id="token" type="password" required autocomplete="off" spellcheck="false" placeholder="粘贴访问令牌…">
+          <button id="toggle-token-visibility" type="button" class="btn btn-ghost btn-icon" aria-label="显示或隐藏令牌" title="显示或隐藏令牌">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">解锁工作台</button>
+      </form>
+      <div class="unlock-foot">
+        <span>提示：本机免 Docker 模式可通过 <code>CONSOLE_AUTH_MODE=local</code> 开启回环免密访问。</span>
+        <button id="unlock-theme-toggle" type="button" class="btn btn-ghost btn-sm">切换主题</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Authenticated Workbench Shell -->
+  <div id="console" class="app-shell" hidden>
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+    <!-- Left Navigation Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="主导航">
+      <div class="sidebar-head">
+        <div class="brand-lockup">
+          <img src="/console-assets/mark.svg" alt="" width="32" height="32">
+          <div class="brand-text">
+            <span class="brand-name">Tangram Notes</span>
+            <span class="brand-sub">知识收录工作台</span>
+          </div>
         </div>
         <span id="route" class="route-pill" hidden></span>
       </div>
-      <div class="top-actions">
-        <button id="theme-toggle" type="button" class="btn btn-ghost btn-icon" aria-label="切换明暗主题" title="切换明暗主题">
-          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="4"/>
-            <path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+
+      <nav class="side-nav" aria-label="功能分区">
+        <div class="nav-group-label">工作区</div>
+        <button type="button" class="nav-item" data-view="overview" aria-current="page">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect width="7" height="9" x="3" y="3" rx="1"/>
+            <rect width="7" height="5" x="14" y="3" rx="1"/>
+            <rect width="7" height="9" x="14" y="12" rx="1"/>
+            <rect width="7" height="5" x="3" y="16" rx="1"/>
           </svg>
-          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
-          </svg>
+          <span class="nav-label">工作台概览</span>
         </button>
+        <button type="button" class="nav-item" data-view="jobs">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 12h18M3 6h18M3 18h18"/>
+            <circle cx="7" cy="6" r="1"/>
+            <circle cx="7" cy="12" r="1"/>
+            <circle cx="7" cy="18" r="1"/>
+          </svg>
+          <span class="nav-label">任务队列</span>
+          <span id="nav-jobs-badge" class="nav-badge" hidden></span>
+        </button>
+        <button type="button" class="nav-item" data-view="notes">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>
+          </svg>
+          <span class="nav-label">归档笔记</span>
+          <span id="nav-notes-badge" class="nav-badge" hidden></span>
+        </button>
+
+        <div class="nav-group-label">系统与生态</div>
+        <button type="button" class="nav-item" data-view="settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+          <span class="nav-label">配置中心</span>
+        </button>
+        <button type="button" class="nav-item" data-view="integrations">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+          </svg>
+          <span class="nav-label">接入指南</span>
+        </button>
+      </nav>
+
+      <!-- Live Pipeline Pulse Summary -->
+      <div class="sidebar-status">
+        <div class="status-row">
+          <span class="status-label">笔记后端</span>
+          <span id="side-sink" class="status-val">—</span>
+        </div>
+        <div class="status-row">
+          <span class="status-label">AI 整理</span>
+          <span id="side-ai" class="status-val">—</span>
+        </div>
+      </div>
+
+      <!-- Sidebar Footer: Theme & Lock -->
+      <div class="sidebar-foot">
+        <div class="theme-switch" role="group" aria-label="界面主题">
+          <button type="button" class="theme-opt" data-theme-choice="light" title="浅色主题" aria-label="浅色主题">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+          </button>
+          <button type="button" class="theme-opt" data-theme-choice="dark" title="深色主题" aria-label="深色主题">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+            </svg>
+          </button>
+          <button type="button" class="theme-opt" data-theme-choice="system" title="跟随系统" aria-label="跟随系统">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect width="20" height="14" x="2" y="3" rx="2"/>
+              <path d="M8 21h8M12 17v4"/>
+            </svg>
+          </button>
+        </div>
         <button id="lock" type="button" class="btn btn-outline btn-sm" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
@@ -66,187 +157,793 @@
           <span>锁定</span>
         </button>
       </div>
-    </div>
-  </header>
+    </aside>
 
-  <main class="frame main-content">
-    <div class="page-head">
-      <div class="page-head-copy">
-        <h1 class="title-gradient">收录控制台</h1>
-        <p class="page-desc">低摩擦碎片化知识收录管理、快速试录与本地连通性诊断</p>
-      </div>
-    </div>
-
-    <p id="notice" class="notice" role="status" hidden></p>
-
-    <section id="unlock-wrap" class="unlock-wrap">
-      <form id="unlock" class="card card-glow unlock" autocomplete="off" method="post">
-        <div class="card-head">
-          <h2>身份验证</h2>
-          <p class="secondary">请输入个人访问令牌（INTERNAL_API_TOKEN）以解锁本地控制台。</p>
-        </div>
-        <div class="card-body">
-          <label for="token">个人访问令牌</label>
-          <div class="form-line">
-            <input id="token" type="password" required autocomplete="off" spellcheck="false" placeholder="粘贴访问令牌…">
-            <button type="submit" class="btn btn-primary">解锁</button>
+    <!-- Main Workspace Column -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobile-menu-btn" type="button" aria-controls="sidebar" aria-expanded="false" class="btn btn-ghost btn-icon mobile-only" aria-label="打开导航菜单">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 6h16M4 12h16M4 18h16"/>
+            </svg>
+          </button>
+          <div class="topbar-heading">
+            <h1 id="page-title">工作台概览</h1>
+            <p id="page-subtitle" class="topbar-sub">随手丢入文字、多张截图、B 站视频或语音，自动整理归档到本地知识库</p>
           </div>
         </div>
-      </form>
-    </section>
 
-    <section id="console" class="console-shell" hidden>
-      <div class="console-bar">
-        <nav class="tabs" aria-label="控制台视图">
-          <button type="button" id="jobs-tab" class="tab-trigger" aria-pressed="true">收录任务</button>
-          <button type="button" id="setup-tab" class="tab-trigger" aria-pressed="false">连接检查</button>
-        </nav>
-      </div>
+        <div class="topbar-actions">
+          <span id="last-sync" class="sync-stamp" title="最近刷新时间"></span>
+          <button id="auto-poll-toggle" type="button" aria-label="自动同步" class="btn btn-outline btn-sm toggle-pill" aria-pressed="true" title="自动同步任务和外部收录">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span>自动同步</span>
+          </button>
+          <button id="refresh" type="button" aria-label="刷新" class="btn btn-outline btn-sm" title="刷新全部数据">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>
+            </svg>
+            <span class="hide-xs">刷新</span>
+          </button>
+          <button id="jump-capture" type="button" aria-label="新建收录" class="btn btn-primary btn-sm" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            <span>新建收录</span>
+          </button>
+        </div>
+      </header>
 
-      <section id="jobs" class="view-panel" aria-labelledby="jobs-tab">
-        <section class="card card-glow quick" aria-labelledby="quick-title">
-          <div class="card-head quick-head">
-            <div>
-              <h2 id="quick-title">快速测试收录</h2>
-              <p class="secondary">直接向本地流水线提交文本、链接或截图，验证归档效果</p>
-            </div>
-            <span class="pill-tag">免 IM 配置</span>
+      <main class="canvas">
+        <p id="notice" class="notice" role="status" hidden></p>
+        <p id="config-notice" class="notice" role="status" hidden></p>
+
+        <!-- ==================== VIEW 1: WORKBENCH OVERVIEW ==================== -->
+        <section id="view-overview" class="view-section">
+          <!-- KPI Metric Strip -->
+          <div class="stats-grid" aria-label="收录统计概览">
+            <button type="button" class="stat-card" data-stat-filter="">
+              <div class="stat-top">
+                <span class="stat-label">累计收录</span>
+                <span class="stat-icon stat-icon-indigo">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+                </span>
+              </div>
+              <div class="stat-value" id="stat-total">0</div>
+              <div class="stat-foot" id="stat-total-sub">全部收录任务</div>
+            </button>
+
+            <button type="button" class="stat-card" data-stat-filter="succeeded">
+              <div class="stat-top">
+                <span class="stat-label">已归档任务</span>
+                <span class="stat-icon stat-icon-emerald">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                </span>
+              </div>
+              <div class="stat-value" id="stat-succeeded">0</div>
+              <div class="stat-foot" id="stat-rate">归档成功率 —</div>
+            </button>
+
+            <button type="button" class="stat-card" data-stat-filter="active">
+              <div class="stat-top">
+                <span class="stat-label">排队 / 处理中</span>
+                <span class="stat-icon stat-icon-amber">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                </span>
+              </div>
+              <div class="stat-value" id="stat-active">0</div>
+              <div class="stat-foot" id="stat-active-sub">队列空闲</div>
+            </button>
+
+            <button type="button" class="stat-card" data-stat-filter="failed">
+              <div class="stat-top">
+                <span class="stat-label">异常待处理</span>
+                <span class="stat-icon stat-icon-rose">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+                </span>
+              </div>
+              <div class="stat-value" id="stat-failed">0</div>
+              <div class="stat-foot" id="stat-failed-sub">可点击进入一键重试</div>
+            </button>
           </div>
-          <div class="card-body">
-            <form id="quick-capture" class="quick-form">
-              <label for="quick-text">文字或链接</label>
-              <textarea id="quick-text" rows="3" maxlength="20000" placeholder="粘贴一段文字、链接，或添加截图（支持 Ctrl + Enter 提交）"></textarea>
-              <div class="quick-actions">
-                <div class="file-picker">
-                  <input id="quick-image" type="file" accept="image/jpeg,image/png,image/webp">
+
+          <!-- Split Overview Workspace -->
+          <div class="overview-grid">
+            <!-- Left: Multi-Modal Capture Composer -->
+            <section class="card card-accent composer-card" aria-labelledby="composer-title">
+              <div class="card-head card-head-row">
+                <div>
+                  <h2 id="composer-title">快速收录</h2>
+                  <p class="secondary">输入文字、粘贴截图，或选择视频和语音。</p>
                 </div>
-                <button type="submit" class="btn btn-primary">提交测试</button>
+                <div class="mode-tabs" role="tablist" aria-label="收录类型">
+                  <button type="button" class="mode-tab" role="tab" data-capture-mode="text" aria-selected="true">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+                    <span>文字 / 截图</span>
+                  </button>
+                  <button type="button" class="mode-tab" role="tab" data-capture-mode="video" aria-selected="false">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+                    <span>视频链接</span>
+                  </button>
+                  <button type="button" class="mode-tab" role="tab" data-capture-mode="audio" aria-selected="false">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+                    <span>语音收录</span>
+                  </button>
+                </div>
               </div>
-            </form>
-            <p id="quick-result" class="notice" role="status" hidden></p>
-          </div>
-        </section>
 
-        <section class="card table-card" aria-label="收录任务列表">
-          <div class="tools">
-            <div class="tools-meta">
-              <h2 class="table-title">最近任务</h2>
-              <span id="count" class="count-pill" role="status"></span>
-            </div>
-            <div class="controls">
-              <div class="select-wrap">
-                <select id="state" aria-label="按状态筛选">
-                  <option value="">全部状态</option>
-                  <option value="queued">排队中</option>
-                  <option value="running">处理中</option>
-                  <option value="succeeded">已归档</option>
-                  <option value="failed">失败</option>
-                </select>
-                <svg class="select-chevron" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="m6 9 6 6 6-6"/>
-                </svg>
+              <div class="card-body">
+                <form id="quick-capture" class="composer-form">
+                  <!-- MODE A: Text + Multi-Image -->
+                  <div id="mode-panel-text" class="mode-panel">
+                    <div class="field-head">
+                      <label for="quick-text">正文 / 灵感 / 网页链接</label>
+                      <div class="template-chips" aria-label="快速模板">
+                        <button type="button" class="chip-btn" data-template="idea">灵感速记</button>
+                        <button type="button" class="chip-btn" data-template="excerpt">文章摘录</button>
+                        <button type="button" class="chip-btn" data-template="meeting">会议纪要</button>
+                      </div>
+                    </div>
+                    <textarea id="quick-text" rows="5" maxlength="20000" placeholder="写下想法、粘贴链接或截图…"></textarea>
+                    <div class="textarea-meta">
+                      <span>首行以「# 」开头可指定无 AI 归档时的标题。</span>
+                      <span id="text-counter" class="mono-muted">0 / 20000</span>
+                    </div>
+
+                    <!-- Multi-Image Dropzone -->
+                    <div id="image-dropzone" class="dropzone" tabindex="0" role="button" aria-label="拖拽或点击添加最多 3 张截图">
+                      <input id="quick-image" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+                      <div class="dropzone-prompt">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>
+                          <circle cx="9" cy="9" r="2"/>
+                          <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
+                        </svg>
+                        <div>
+                          <strong>点击选择或拖拽图片到此处</strong>
+                          <span class="secondary">JPEG / PNG / WebP，最多 3 张，合计不超过 5 MiB</span>
+                        </div>
+                      </div>
+                      <span id="image-quota" class="quota-pill">0 / 3 张</span>
+                    </div>
+
+                    <div id="image-preview-grid" class="image-preview-grid" hidden></div>
+                  </div>
+
+                  <!-- MODE B: Video Link -->
+                  <div id="mode-panel-video" class="mode-panel" hidden>
+                    <p id="video-hint" class="field-hint"></p>
+                    <div class="field-block">
+                      <label for="quick-video-url">B 站视频链接</label>
+                      <input id="quick-video-url" type="url" maxlength="2048" placeholder="https://www.bilibili.com/video/BV… 或 https://b23.tv/…">
+                      <p class="field-hint">支持标准 <code>bilibili.com/video/BV…</code>、<code>av…</code> 以及 <code>b23.tv/…</code> 短链。</p>
+                    </div>
+                    <div class="field-block">
+                      <label for="quick-video-note">补充备注（可选）</label>
+                      <textarea id="quick-video-note" rows="3" maxlength="20000" placeholder="写下你想重点关注的章节、观点或标签提示…"></textarea>
+                    </div>
+                  </div>
+
+                  <!-- MODE C: Audio Upload -->
+                  <div id="mode-panel-audio" class="mode-panel" hidden>
+                    <p id="audio-hint" class="field-hint"></p>
+                    <div id="audio-dropzone" class="dropzone" tabindex="0" role="button" aria-label="拖拽或点击选择语音文件">
+                      <input id="quick-audio" type="file" accept="audio/wav,audio/ogg,audio/mpeg,.wav,.ogg,.mp3" hidden>
+                      <div class="dropzone-prompt">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+                          <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                          <line x1="12" x2="12" y1="19" y2="22"/>
+                        </svg>
+                        <div>
+                          <strong>点击选择或拖拽语音文件</strong>
+                          <span class="secondary">仅支持 WAV / Ogg / MP3 格式，单个不超过 5 MiB（不可与图片混传）</span>
+                        </div>
+                      </div>
+                      <span id="audio-quota" class="quota-pill">未选择</span>
+                    </div>
+
+                    <div id="audio-preview-card" class="audio-preview-card" hidden>
+                      <div class="audio-preview-head">
+                        <span id="audio-file-name" class="audio-name"></span>
+                        <button id="clear-audio" type="button" class="btn btn-ghost btn-sm">移除</button>
+                      </div>
+                      <audio id="audio-player" controls></audio>
+                    </div>
+
+                    <div class="field-block">
+                      <label for="quick-audio-note">语音背景说明（可选）</label>
+                      <textarea id="quick-audio-note" rows="2" maxlength="20000" placeholder="可补充录音主题、人物或待办线索…"></textarea>
+                    </div>
+                  </div>
+
+                  <div class="composer-foot">
+                    <span class="shortcut-hint">快捷键：<kbd>Ctrl / ⌘</kbd> + <kbd>Enter</kbd> 提交</span>
+                    <div class="composer-btns">
+                      <button id="clear-composer" type="button" class="btn btn-ghost">清空当前内容</button>
+                      <button id="submit-capture" type="submit" class="btn btn-primary">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+                        <span>提交收录</span>
+                      </button>
+                    </div>
+                  </div>
+                </form>
+
+                <p id="quick-result" class="notice" role="status" hidden></p>
+                <button type="button" id="quick-detail" class="btn btn-ghost btn-sm" hidden>查看任务详情 →</button>
               </div>
-              <button id="refresh" type="button" class="btn btn-outline btn-icon" aria-label="刷新" title="刷新">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>
-                </svg>
-              </button>
+            </section>
+
+            <!-- Right Column: Health Summary + Recent Activity -->
+            <div class="overview-side">
+              <section class="card" aria-labelledby="health-summary-title">
+                <div class="card-head card-head-row">
+                  <div>
+                    <h2 id="health-summary-title">运行状态速览</h2>
+                    <p class="secondary">查看当前生效的配置</p>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm" data-goto="settings">管理配置 →</button>
+                </div>
+                <div class="card-body">
+                  <div class="mini-status-grid">
+                    <div class="mini-tile">
+                      <span class="mini-tile-label">笔记后端</span>
+                      <strong id="ov-sink" class="mini-tile-value">—</strong>
+                    </div>
+                    <div class="mini-tile">
+                      <span class="mini-tile-label">AI 整理</span>
+                      <strong id="ov-ai" class="mini-tile-value">—</strong>
+                    </div>
+                    <div class="mini-tile">
+                      <span class="mini-tile-label">IM 回调</span>
+                      <strong id="ov-im" class="mini-tile-value">—</strong>
+                    </div>
+                    <div class="mini-tile">
+                      <span class="mini-tile-label">存储引擎</span>
+                      <strong id="ov-store" class="mini-tile-value">—</strong>
+                    </div>
+                  </div>
+                  <div class="vault-strip">
+                    <span class="mini-tile-label">目标目录</span>
+                    <code id="ov-vault" class="vault-code">—</code>
+                  </div>
+                  <div class="overview-health-actions">
+                    <button id="ov-check-btn" type="button" class="btn btn-outline btn-sm">快速检查后端</button>
+                    <button id="ov-check-ai-btn" type="button" class="btn btn-outline btn-sm">测试 AI 连通</button>
+                  </div>
+                  <p id="ov-check-result" class="notice" role="status" hidden></p>
+                </div>
+              </section>
+
+              <section class="card" aria-labelledby="recent-activity-title">
+                <div class="card-head card-head-row">
+                  <div>
+                    <h2 id="recent-activity-title">最近收录动态</h2>
+                    <p class="secondary">点击任意条目查看归档路径与纠错选项</p>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm" data-goto="jobs">全部队列 →</button>
+                </div>
+                <div class="card-body card-body-tight">
+                  <ul id="recent-feed" class="activity-list"></ul>
+                  <p id="recent-empty" class="empty-inline" hidden>还没有收录记录，在左侧试着发一条吧。</p>
+                </div>
+              </section>
             </div>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">任务</th>
-                  <th scope="col">状态</th>
-                  <th scope="col" class="time">收录时间</th>
-                </tr>
-              </thead>
-              <tbody id="results"></tbody>
-            </table>
-            <p id="empty" class="empty" hidden>没有符合条件的任务</p>
-          </div>
         </section>
-      </section>
 
-      <section id="setup" class="view-panel" aria-labelledby="setup-tab" hidden>
-        <section class="card setup-card">
-          <div class="card-head">
-            <h2>运行配置与连通性</h2>
-            <p class="secondary">检查当前部署路线、笔记后端、AI 状态与存储连接</p>
-          </div>
-          <div class="card-body">
-            <dl class="fields">
-              <dt>部署路线</dt><dd id="setup-route"></dd>
-              <dt>笔记后端</dt><dd id="sink"></dd>
-              <dt>笔记目录</dt><dd id="vault-path" class="mono"></dd>
-              <dt>AI 整理</dt><dd id="ai-status"></dd>
-              <dt>IM 回调</dt><dd id="callback-status"></dd>
-              <dt>检查目标</dt><dd id="target"></dd>
-            </dl>
-            <div class="setup-actions">
-              <button id="check" type="button" class="btn btn-primary">检查连接</button>
+        <!-- ==================== VIEW 2: TASK QUEUE ==================== -->
+        <section id="view-jobs" class="view-section" hidden>
+          <section class="card table-card" aria-label="收录任务管理">
+            <div class="queue-toolbar">
+              <div class="filter-pills" role="group" aria-label="按状态筛选">
+                <button type="button" class="filter-pill" data-state-filter="" aria-pressed="true">
+                  <span>全部</span><span class="pill-count" id="pill-all">0</span>
+                </button>
+                <button type="button" class="filter-pill" data-state-filter="active" aria-pressed="false">
+                  <span>进行中</span><span class="pill-count" id="pill-active">0</span>
+                </button>
+                <button type="button" class="filter-pill" data-state-filter="queued" aria-pressed="false">
+                  <span>排队中</span><span class="pill-count" id="pill-queued">0</span>
+                </button>
+                <button type="button" class="filter-pill" data-state-filter="running" aria-pressed="false">
+                  <span>处理中</span><span class="pill-count" id="pill-running">0</span>
+                </button>
+                <button type="button" class="filter-pill" data-state-filter="succeeded" aria-pressed="false">
+                  <span>已归档</span><span class="pill-count" id="pill-succeeded">0</span>
+                </button>
+                <button type="button" class="filter-pill" data-state-filter="failed" aria-pressed="false">
+                  <span>失败</span><span class="pill-count" id="pill-failed">0</span>
+                </button>
+              </div>
+
+              <div class="queue-controls">
+                <div class="search-box">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                  </svg>
+                  <input id="job-search" type="search" aria-label="搜索任务" maxlength="256" placeholder="搜索标题、目录、标签或 ID (按 / 聚焦)">
+                </div>
+
+                <div class="select-wrap">
+                  <select id="job-sort" aria-label="排序方式">
+                    <option value="newest">最新优先</option>
+                    <option value="oldest">最早优先</option>
+                    <option value="failed_first">失败优先</option>
+                  </select>
+                </div>
+
+                <div class="select-wrap">
+                  <select id="job-limit" aria-label="显示数量">
+                    <option value="30">每页 30 条</option>
+                    <option value="50" selected>每页 50 条</option>
+                    <option value="100">每页 100 条</option>
+                  </select>
+                </div>
+
+                <button id="batch-retry" type="button" class="btn btn-outline btn-sm" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5"/></svg>
+                  <span>重试本页失败项</span>
+                </button>
+              </div>
             </div>
-            <p id="check-result" class="notice" role="status" hidden></p>
-            <form id="settings-form" class="settings-form" hidden>
-              <h3>本机配置</h3>
-              <label for="setting-sink">笔记后端</label>
-              <select id="setting-sink"><option value="markdown_vault">Markdown / Obsidian</option><option value="joplin">Joplin</option><option value="memos">Memos</option><option value="siyuan">思源笔记</option></select>
-              <label for="setting-vault">Markdown 目录</label>
-              <input id="setting-vault" type="text" autocomplete="off">
-              <label for="setting-ai-url">AI Base URL</label>
-              <input id="setting-ai-url" type="url" autocomplete="off" placeholder="可留空，例如 https://api.deepseek.com">
-              <label for="setting-ai-key">AI API Key</label>
-              <input id="setting-ai-key" type="password" autocomplete="new-password" placeholder="留空表示保持原值">
-              <label for="setting-ai-model">AI 模型</label>
-              <input id="setting-ai-model" type="text" autocomplete="off" placeholder="例如 deepseek-chat">
-              <label for="setting-siyuan-url">思源地址</label>
-              <input id="setting-siyuan-url" type="url" autocomplete="off" placeholder="本机思源例如 http://127.0.0.1:6806">
-              <label for="setting-siyuan-token">思源 API Token</label>
-              <input id="setting-siyuan-token" type="password" autocomplete="new-password" placeholder="留空表示保持原值">
-              <label for="setting-siyuan-notebook">思源笔记本 ID</label>
-              <input id="setting-siyuan-notebook" type="text" autocomplete="off">
-              <label for="setting-joplin-url">Joplin 地址</label>
-              <input id="setting-joplin-url" type="url" autocomplete="off">
-              <label for="setting-joplin-token">Joplin API Token</label>
-              <input id="setting-joplin-token" type="password" autocomplete="new-password" placeholder="留空表示保持原值">
-              <label for="setting-joplin-notebook">Joplin 笔记本 ID</label>
-              <input id="setting-joplin-notebook" type="text" autocomplete="off">
-              <label for="setting-memos-url">Memos 地址</label>
-              <input id="setting-memos-url" type="url" autocomplete="off">
-              <label for="setting-memos-token">Memos API Token</label>
-              <input id="setting-memos-token" type="password" autocomplete="new-password" placeholder="留空表示保持原值">
-              <button type="submit" class="btn btn-primary">保存配置</button>
-              <p id="settings-result" class="notice" role="status" hidden></p>
-            </form>
+
+            <div class="table-meta-bar">
+              <span id="count" class="secondary" role="status"></span>
+              <span id="jobs-active-filter-hint" class="secondary"></span>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">任务内容与标签</th>
+                    <th scope="col" class="col-state">状态</th>
+                    <th scope="col" class="col-time">收录时间</th>
+                    <th scope="col" class="col-ops">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="results"></tbody>
+              </table>
+              <div id="empty" class="empty-state" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
+                <h3>没有符合条件的任务</h3>
+                <p class="secondary">尝试切换筛选状态、清空搜索关键词，或在工作台发起一次新的收录。</p>
+                <button type="button" class="btn btn-outline btn-sm" id="reset-job-filters">重置筛选条件</button>
+              </div>
+            </div>
+            <nav class="pagination" id="jobs-pager" aria-label="任务翻页" hidden>
+                <button type="button" id="jobs-prev" class="btn btn-outline btn-sm">上一页</button>
+                <span id="jobs-page" class="secondary" role="status"></span>
+                <button type="button" id="jobs-next" class="btn btn-outline btn-sm">下一页</button>
+              </nav>
+          </section>
+        </section>
+
+        <!-- ==================== VIEW 3: ARCHIVED NOTES EXPLORER ==================== -->
+        <section id="view-notes" class="view-section" hidden>
+          <div class="notes-layout">
+            <!-- Left Taxonomy Filter Sidebar -->
+            <aside class="card taxonomy-rail" aria-label="目录与标签筛选">
+              <div class="card-head card-head-row">
+                <h2>目录结构</h2>
+                <button id="refresh-taxonomy" type="button" class="btn btn-ghost btn-icon" aria-label="刷新目录索引" title="刷新目录索引">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5"/></svg>
+                </button>
+              </div>
+              <div class="card-body card-body-tight">
+                <ul id="folder-list" class="folder-list"></ul>
+              </div>
+              <div class="taxonomy-divider"></div>
+              <div class="card-head">
+                <h2>标签筛选</h2>
+              </div>
+              <div class="card-body card-body-tight">
+                <div id="tag-cloud" class="tag-cloud"></div>
+                <p id="tag-cloud-empty" class="secondary" hidden>暂无可用标签</p>
+              </div>
+            </aside>
+
+            <!-- Right Notes Explorer Main -->
+            <div class="notes-main">
+              <div class="card notes-bar">
+                <div class="search-box search-box-grow">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                  </svg>
+                  <input id="notes-search" type="search" aria-label="搜索笔记" maxlength="256" placeholder="筛选已归档笔记标题、路径或标签…">
+                </div>
+                <div class="notes-bar-right">
+                  <span id="notes-count" class="count-pill">0 篇笔记</span>
+                  <div class="view-toggle" role="group" aria-label="视图切换">
+                    <button type="button" class="view-toggle-btn" data-notes-layout="grid" aria-pressed="true" title="卡片网格">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+                    </button>
+                    <button type="button" class="view-toggle-btn" data-notes-layout="list" aria-pressed="false" title="紧凑列表">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="notes-active-filters" class="active-filters" hidden></div>
+              <div id="notes-grid" class="notes-grid"></div>
+              <nav class="pagination" id="notes-pager" aria-label="归档笔记翻页" hidden>
+                <button type="button" id="notes-prev" class="btn btn-outline btn-sm">上一页</button>
+                <span id="notes-page" class="secondary" role="status"></span>
+                <button type="button" id="notes-next" class="btn btn-outline btn-sm">下一页</button>
+              </nav>
+
+              <div id="notes-empty" class="card empty-state" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/></svg>
+                <h3>暂无匹配的归档笔记</h3>
+                <p class="secondary">试试其他关键词或清除筛选，也可以先收录一条笔记。</p>
+                <button type="button" class="btn btn-primary btn-sm" data-goto="overview">去快速收录</button>
+              </div>
+            </div>
           </div>
         </section>
-      </section>
-    </section>
-  </main>
 
+        <!-- ==================== VIEW 4: SETTINGS & DIAGNOSTICS ==================== -->
+        <section id="view-settings" class="view-section" hidden>
+          <div class="settings-layout">
+            <!-- Left: Structured Local Configuration -->
+            <div class="settings-main">
+              <div id="full-mode-banner" class="card info-banner" hidden>
+                <div class="card-body">
+                  <h2 id="deployment-title">容器部署</h2>
+                  <p class="secondary">设置由宿主机管理。编辑项目根目录的 <code>.env</code>，再运行以下命令应用更改。</p>
+                  <code class="deploy-command" id="deployment-command"></code>
+                </div>
+              </div>
+
+              <form id="settings-form" class="settings-stack" hidden>
+                <!-- Step A: Note Sink Selector -->
+                <section class="card">
+                  <div class="card-head">
+                    <h2>1. 笔记写入后端</h2>
+                    <p class="secondary">保存后，新领取的任务使用新配置。正在处理的任务仍按原配置完成，已有笔记不会迁移。</p>
+                  </div>
+                  <div class="card-body">
+                    <select id="setting-sink" hidden aria-hidden="true">
+                      <option value="markdown_vault">Markdown / Obsidian</option>
+                      <option value="siyuan">思源笔记</option>
+                      <option value="joplin">Joplin</option>
+                      <option value="memos">Memos</option>
+                    </select>
+
+                    <div class="sink-picker" role="radiogroup" aria-label="选择笔记后端">
+                      <button type="button" class="sink-option" data-sink-choice="markdown_vault" role="radio" aria-checked="true">
+                        <span class="sink-option-head">
+                          <strong>Markdown / Obsidian</strong>
+                          <span class="sink-tag">推荐</span>
+                        </span>
+                        <span class="sink-option-desc">纯本地 .md 文件与 FTS5 索引，无缝兼容 Obsidian / Logseq</span>
+                      </button>
+                      <button type="button" class="sink-option" data-sink-choice="siyuan" role="radio" aria-checked="false">
+                        <span class="sink-option-head">
+                          <strong>思源笔记</strong>
+                          <span class="sink-tag">支持移动</span>
+                        </span>
+                        <span class="sink-option-desc">通过思源 Kernel API 写入笔记本，支持块与目录归档</span>
+                      </button>
+                      <button type="button" class="sink-option" data-sink-choice="joplin" role="radio" aria-checked="false">
+                        <span class="sink-option-head">
+                          <strong>Joplin Desktop</strong>
+                        </span>
+                        <span class="sink-option-desc">通过本机 Web Clipper 接口写入 Joplin 笔记本</span>
+                      </button>
+                      <button type="button" class="sink-option" data-sink-choice="memos" role="radio" aria-checked="false">
+                        <span class="sink-option-head">
+                          <strong>Memos</strong>
+                        </span>
+                        <span class="sink-option-desc">以私有动态形式同步至你的自托管 Memos 实例</span>
+                      </button>
+                    </div>
+
+                    <!-- Dynamic Sink Fields -->
+                    <div class="sink-fields-panel" data-sink-panel="markdown_vault">
+                      <div class="field-block">
+                        <label for="setting-vault">Markdown 仓库目录路径</label>
+                        <input id="setting-vault" type="text" autocomplete="off" placeholder="例如 data/vault 或 D:/Notes/ObsidianVault">
+                        <p class="field-hint">新收录的笔记默认落盘在目录内的 <code>Inbox/</code> 子目录，图片保存在 <code>assets/</code>。</p>
+                      </div>
+                    </div>
+
+                    <div class="sink-fields-panel" data-sink-panel="siyuan" hidden>
+                      <div class="form-grid-2">
+                        <div class="field-block">
+                          <label for="setting-siyuan-url">思源服务地址</label>
+                          <input id="setting-siyuan-url" type="url" autocomplete="off" placeholder="http://127.0.0.1:6806">
+                        </div>
+                        <div class="field-block">
+                          <label for="setting-siyuan-notebook">默认笔记本 ID（可选）</label>
+                          <input id="setting-siyuan-notebook" type="text" autocomplete="off" placeholder="留空则使用首个可用笔记本">
+                        </div>
+                      </div>
+                      <div class="field-block">
+                        <div class="label-row">
+                          <label for="setting-siyuan-token">思源 API Token</label>
+                          <span id="badge-siyuan-token" class="secret-badge" hidden>已配置密钥</span>
+                        </div>
+                        <input id="setting-siyuan-token" type="password" autocomplete="new-password" placeholder="留空表示保持当前已保存密钥不变">
+                      </div>
+                    </div>
+
+                    <div class="sink-fields-panel" data-sink-panel="joplin" hidden>
+                      <div class="form-grid-2">
+                        <div class="field-block">
+                          <label for="setting-joplin-url">Joplin Web Clipper 地址</label>
+                          <input id="setting-joplin-url" type="url" autocomplete="off" placeholder="http://127.0.0.1:41184">
+                        </div>
+                        <div class="field-block">
+                          <label for="setting-joplin-notebook">目标笔记本 ID</label>
+                          <input id="setting-joplin-notebook" type="text" autocomplete="off" placeholder="填写 Joplin Folder ID">
+                        </div>
+                      </div>
+                      <div class="field-block">
+                        <div class="label-row">
+                          <label for="setting-joplin-token">Joplin Authorization Token</label>
+                          <span id="badge-joplin-token" class="secret-badge" hidden>已配置密钥</span>
+                        </div>
+                        <input id="setting-joplin-token" type="password" autocomplete="new-password" placeholder="留空表示保持当前已保存密钥不变">
+                      </div>
+                    </div>
+
+                    <div class="sink-fields-panel" data-sink-panel="memos" hidden>
+                      <div class="field-block">
+                        <label for="setting-memos-url">Memos 实例地址</label>
+                        <input id="setting-memos-url" type="url" autocomplete="off" placeholder="https://memos.example.com 或 http://127.0.0.1:5230">
+                      </div>
+                      <div class="field-block">
+                        <div class="label-row">
+                          <label for="setting-memos-token">Memos Access Token</label>
+                          <span id="badge-memos-token" class="secret-badge" hidden>已配置密钥</span>
+                        </div>
+                        <input id="setting-memos-token" type="password" autocomplete="new-password" placeholder="留空表示保持当前已保存密钥不变">
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <!-- Step B: AI Engine Configuration -->
+                <section class="card">
+                  <div class="card-head">
+                    <h2>2. AI 智能整理引擎（可选）</h2>
+                    <p class="secondary">接入任意 OpenAI 兼容接口自动起标题、提炼摘要、识图与打标签；关闭时依然可无 AI 规整归档</p>
+                  </div>
+                  <div class="card-body">
+                    <div class="preset-bar" role="group" aria-label="AI 提供商快速预设">
+                      <button type="button" class="preset-chip" data-ai-preset="off">关闭 AI（纯本地）</button>
+                      <button type="button" class="preset-chip" data-ai-preset="deepseek">DeepSeek</button>
+                      <button type="button" class="preset-chip" data-ai-preset="openai">OpenAI</button>
+                      <button type="button" class="preset-chip" data-ai-preset="siliconflow">硅基流动</button>
+                      <button type="button" class="preset-chip" data-ai-preset="ollama">Ollama（本机）</button>
+                      <button type="button" class="preset-chip" data-ai-preset="custom">自定义兼容接口</button>
+                    </div>
+
+                    <div class="form-grid-2">
+                      <div class="field-block">
+                        <label for="setting-ai-url">AI Base URL</label>
+                        <input id="setting-ai-url" type="url" autocomplete="off" placeholder="例如 https://api.deepseek.com（留空即关闭 AI）">
+                      </div>
+                      <div class="field-block">
+                        <label for="setting-ai-model">模型名称</label>
+                        <input id="setting-ai-model" type="text" autocomplete="off" placeholder="例如 deepseek-chat / gpt-4o-mini">
+                      </div>
+                    </div>
+
+                    <div class="field-block">
+                      <div class="label-row">
+                        <label for="setting-ai-key">AI API Key</label>
+                        <span id="badge-ai-key" class="secret-badge" hidden>已配置密钥</span>
+                      </div>
+                      <input id="setting-ai-key" type="password" autocomplete="new-password" placeholder="留空表示保持当前已保存密钥不变（Ollama 可填 ollama）">
+                    </div>
+
+                    <div class="settings-foot">
+                      <button id="reset-settings" type="button" class="btn btn-outline">还原当前值</button>
+                      <button type="submit" class="btn btn-primary">保存配置</button>
+                    </div>
+                    <p id="settings-result" class="notice" role="status" hidden></p>
+                  </div>
+                </section>
+              </form>
+            </div>
+
+            <!-- Right: Live Diagnostics Rail -->
+            <aside class="settings-rail">
+              <section class="card">
+                <div class="card-head">
+                  <h2>运行摘要与连通诊断</h2>
+                  <p class="secondary">检测已生效的配置。修改设置后请先保存。</p>
+                </div>
+                <div class="card-body">
+                  <dl class="fields fields-compact">
+                    <dt>部署路线</dt><dd id="setup-route">—</dd>
+                    <dt>当前后端</dt><dd id="sink">—</dd>
+                    <dt>笔记目录</dt><dd id="vault-path" class="mono">—</dd>
+                    <dt>AI 状态</dt><dd id="ai-status">—</dd>
+                    <dt>当前模型</dt><dd id="ai-model-display" class="mono">—</dd>
+                    <dt>IM 回调</dt><dd id="callback-status">—</dd>
+                    <dt>视频转写</dt><dd id="media-status">—</dd>
+                    <dt>语音转写</dt><dd id="audio-status">—</dd>
+                    <dt>检查目标</dt><dd id="target">—</dd>
+                  </dl>
+
+                  <div class="diag-actions">
+                    <button id="check" type="button" class="btn btn-primary btn-block">检查笔记后端 / 存储连接</button>
+                    <button id="check-ai" type="button" class="btn btn-outline btn-block">测试 AI 接口连通性</button>
+                  </div>
+                  <p id="check-result" class="notice" role="status" hidden></p>
+                  <p id="check-ai-result" class="notice" role="status" hidden></p>
+                </div>
+              </section>
+            </aside>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW 5: INTEGRATIONS & API ==================== -->
+        <section id="view-integrations" class="view-section" hidden>
+          <div class="integrations-grid">
+            <!-- HTTP Webhook & Shortcuts -->
+            <section class="card card-span-2">
+              <div class="card-head card-head-row">
+                <div>
+                  <h2>HTTP Webhook / 手机快捷指令接入</h2>
+                  <p class="secondary">调用收录接口时请携带 <code>X-Internal-Token</code>。手机访问时，请将回环地址换为手机可达的服务地址。</p>
+                </div>
+                <span class="pill-tag">REST API v1</span>
+              </div>
+              <div class="card-body">
+                <div class="endpoint-bar">
+                  <span class="http-method">POST</span>
+                  <code id="api-ingest-url" class="endpoint-url">http://127.0.0.1:8000/api/v1/ingest</code>
+                  <button id="copy-ingest-url" type="button" class="btn btn-outline btn-sm">复制地址</button>
+                </div>
+
+                <div class="snippet-tabs" role="tablist" aria-label="代码示例语言">
+                  <button type="button" class="snippet-tab" data-snippet="curl" aria-selected="true">cURL</button>
+                  <button type="button" class="snippet-tab" data-snippet="powershell" aria-selected="false">PowerShell</button>
+                  <button type="button" class="snippet-tab" data-snippet="json" aria-selected="false">快捷指令 JSON</button>
+                  <button type="button" class="snippet-tab" data-snippet="query" aria-selected="false">查询任务状态</button>
+                </div>
+
+                <div class="code-box">
+                  <button id="copy-snippet" type="button" class="btn btn-outline btn-sm code-copy-btn">复制代码</button>
+                  <pre><code id="snippet-code"></code></pre>
+                </div>
+              </div>
+            </section>
+
+            <!-- AstrBot IM Integration -->
+            <section class="card">
+              <div class="card-head card-head-row">
+                <div>
+                  <h2>聊天软件私聊收录（AstrBot）</h2>
+                  <p class="secondary">像给“文件传输助手”发消息一样随手转发文字、多图和链接</p>
+                </div>
+                <span id="im-ready-pill" class="pill-tag">未配置</span>
+              </div>
+              <div class="card-body">
+                <div class="platform-pills">
+                  <span class="tag">飞书 Feishu</span>
+                  <span class="tag">企业微信 WeCom</span>
+                  <span class="tag">QQ 私聊</span>
+                </div>
+                <ol class="guide-steps">
+                  <li>
+                    <strong>启用 IM 插件</strong>
+                    <p class="secondary">Docker 模式使用 <code id="im-command">docker compose --profile im up -d</code>，或本机运行 AstrBot 并加载 <code>integrations/astrbot_plugin_note_capture</code>。</p>
+                  </li>
+                  <li>
+                    <strong>私聊完成身份绑定</strong>
+                    <p class="secondary">在聊天软件中私聊机器人发送 <code>/bind 配对码</code> 即可将当前会话绑定至你的私人笔记库。</p>
+                  </li>
+                  <li>
+                    <strong>连发自动聚合与回执纠错</strong>
+                    <p class="secondary">用 <code>/status</code> 查询上一批任务。用 <code>/move 目录</code> 移动笔记，用 <code>/split</code> 或 <code>/merge</code> 重新整理多张截图。</p>
+                  </li>
+                </ol>
+              </div>
+            </section>
+
+            <!-- Capabilities & Limits Matrix -->
+            <section class="card">
+              <div class="card-head">
+                <h2>支持的收录格式与安全边界</h2>
+                <p class="secondary">所有收录先落盘状态库并自动按内容摘要去重</p>
+              </div>
+              <div class="card-body">
+                <div class="cap-list">
+                  <div class="cap-item">
+                    <strong>文字与网页链接</strong>
+                    <span class="secondary">单次最多 20,000 字符；自动识别正文内的 B 站视频链接并结构化提取。</span>
+                  </div>
+                  <div class="cap-item">
+                    <strong>多张截图（视觉识图）</strong>
+                    <span class="secondary">支持 JPEG / PNG / WebP，单次最多 3 张，合计 ≤ 5 MiB；多图支持智能拆合。</span>
+                  </div>
+                  <div class="cap-item">
+                    <strong>B 站视频摘要</strong>
+                    <span class="secondary">支持 <code>bilibili.com/video/BV…</code>、<code>av…</code> 与 <code>b23.tv/…</code> 链接提取与整理。</span>
+                  </div>
+                  <div class="cap-item">
+                    <strong>语音消息收录</strong>
+                    <span class="secondary">支持 WAV / Ogg / MP3（≤ 5 MiB），配合媒体转写模块自动转为文字笔记。</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Folder Autocomplete Datalist -->
+  <datalist id="folder-suggestions"></datalist>
+
+  <!-- Task Detail & Correction Dialog -->
   <dialog id="detail" aria-labelledby="detail-title">
     <div class="dialog-inner">
       <div class="dialog-head">
         <div class="dialog-head-copy">
-          <h2 id="detail-title">任务详情</h2>
-          <p class="secondary">查看处理状态、元数据与已归档的笔记条目</p>
+          <div class="dialog-title-row">
+            <h2 id="detail-title">任务详情</h2>
+            <span id="detail-badge" class="badge" hidden></span>
+          </div>
+          <div class="dialog-id-row">
+            <code id="detail-id-code" class="mono-muted"></code>
+            <button id="copy-detail-id" type="button" class="btn btn-ghost btn-xs">复制 ID</button>
+          </div>
         </div>
         <button id="close" type="button" class="btn btn-ghost btn-icon" aria-label="关闭" title="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
         </button>
       </div>
+
       <div class="dialog-body">
+        <div id="detail-callouts" class="detail-callouts" hidden></div>
+
         <dl id="detail-fields" class="fields fields-compact"></dl>
+
         <div class="dialog-section">
           <h3>归档笔记</h3>
           <ol id="documents" class="doc-list"></ol>
-          <p id="no-documents" class="empty-inline" hidden>暂无归档笔记</p>
+          <p id="no-documents" class="empty-inline" hidden>暂无已归档笔记</p>
         </div>
+
+        <!-- Correction Controls (Move / Split / Merge) -->
+        <div id="detail-corrections" class="dialog-section correction-box" hidden>
+          <h3>笔记整理与纠错</h3>
+          <form id="move-form" class="move-form">
+            <div class="move-form-row">
+              <div id="move-note-select-wrap" class="select-wrap" hidden>
+                <select id="move-note-index" aria-label="选择要移动的笔记"></select>
+              </div>
+              <input id="move-path" type="text" aria-label="目标目录" maxlength="256" list="folder-suggestions" placeholder="输入目标目录，例如 Tech/AI 或 Reading" autocomplete="off">
+              <button id="move-submit" type="submit" class="btn btn-outline btn-sm">移动目录</button>
+            </div>
+            <p id="move-hint" class="field-hint">移动操作会通过后台任务重新归档，仅支持目录层级（如 <code>Inbox</code> 或 <code>Work/Notes</code>）。</p>
+          </form>
+
+          <div id="regroup-row" class="regroup-row" hidden>
+            <span class="secondary">48 小时内可重新分组，原笔记会保留</span>
+            <div class="regroup-btns">
+              <button id="btn-split" type="button" class="btn btn-outline btn-sm" hidden>拆分为多篇</button>
+              <button id="btn-merge" type="button" class="btn btn-outline btn-sm" hidden>合并为一篇</button>
+            </div>
+          </div>
+        </div>
+
         <p id="detail-result" class="notice" role="status" hidden></p>
       </div>
+
       <footer class="dialog-foot">
         <button id="retry" type="button" class="btn btn-primary" hidden>重试任务</button>
+        <button id="close-foot" type="button" class="btn btn-outline">关闭</button>
       </footer>
     </div>
   </dialog>

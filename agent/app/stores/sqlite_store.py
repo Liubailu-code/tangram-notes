@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -14,7 +15,8 @@ from uuid import uuid4
 from ..core.aggregator import append_text, available_at, fits_batch
 from ..core.models import PreparedCapture
 from ..core.revisions import REGROUP_WINDOW_SECONDS, note_key, output_revision
-from .base import AssetSpool, InMemoryWakeupBus, run_asset_sweep
+from .base import AssetSpool, InMemoryWakeupBus, run_locked_thread
+from .history import history_queries, history_response
 from .migrations import migrate_sqlite
 
 
@@ -45,14 +47,17 @@ class SQLiteJobStore:
             self._connection = connection
         return self._connection
 
-    async def initialize(self) -> None:
+    async def _run(self, operation, *args):
         async with self._lock:
-            await asyncio.to_thread(self._open)
+            return await run_locked_thread(operation, *args)
+
+    async def initialize(self) -> None:
+        await self._run(self._open)
 
     async def close(self) -> None:
         async with self._lock:
             if self._connection is not None:
-                await asyncio.to_thread(self._connection.close)
+                await run_locked_thread(self._connection.close)
                 self._connection = None
 
     def _submit_sync(self, capture: Sequence[Any]) -> tuple[dict[str, Any], bool]:
@@ -71,7 +76,7 @@ class SQLiteJobStore:
         row = conn.execute("""SELECT id,state FROM capture_batches WHERE digest=?
             UNION ALL SELECT b.id,b.state FROM capture_receipts r
             JOIN capture_batches b ON b.id=r.batch_id WHERE r.digest=? LIMIT 1""", (digest, digest)).fetchone()
-        if row:
+        if row and (row["state"] != "failed" or not images and audio is None):
             return dict(row), True
 
         assets = [self.spool.put(image) for image in images]
@@ -82,6 +87,9 @@ class SQLiteJobStore:
             audio_ref = asset.digest
             assets.append(asset)
         self._register_assets(conn, assets)
+        if row:
+            # Restore expired files for a manual retry without changing the batch or its receipts.
+            return dict(row), True
         now = time.time()
         image_batch = bool(reply_to and not url and refs)
         if reply_to and not url and audio is None:
@@ -114,8 +122,7 @@ class SQLiteJobStore:
         return {"id": job_id, "state": "queued"}, False
 
     async def submit(self, capture: Sequence[Any]) -> tuple[dict[str, Any], bool]:
-        async with self._lock:
-            result = await asyncio.to_thread(self._submit_sync, capture)
+        result = await self._run(self._submit_sync, capture)
         if not result[1]:
             await self.wakeup.wake()
         return result
@@ -151,8 +158,7 @@ class SQLiteJobStore:
             raise
 
     async def sweep_assets(self) -> int:
-        async with self._lock:
-            return await run_asset_sweep(self._sweep_assets_sync)
+        return await self._run(self._sweep_assets_sync)
 
     @staticmethod
     def _row(row: sqlite3.Row) -> dict[str, Any]:
@@ -162,10 +168,11 @@ class SQLiteJobStore:
             result["images"] = json.loads(result["images"])
         except (TypeError, json.JSONDecodeError):
             result["images"] = []
+            result["asset_error"] = "invalid_asset_reference"
         result["created_at"] = datetime.fromtimestamp(result["created_at"], timezone.utc)
         return result
 
-    def _claim_sync(self) -> dict[str, Any] | None:
+    def _claim_sync(self, lease_id) -> dict[str, Any] | None:
         conn = self._open()
         now = time.time()
         conn.execute("BEGIN IMMEDIATE")
@@ -185,7 +192,6 @@ class SQLiteJobStore:
             if row is None:
                 conn.execute("COMMIT")
                 return None
-            lease_id = str(uuid4())
             conn.execute("""UPDATE capture_batches SET state='running', attempts=attempts+1,
                 lease_until=?, lease_id=? WHERE id=?""", (now + self.lease_seconds, lease_id, row["id"]))
             updated = conn.execute("SELECT * FROM capture_batches WHERE id=?", (row["id"],)).fetchone()
@@ -196,16 +202,29 @@ class SQLiteJobStore:
             raise
 
     async def claim(self) -> dict[str, Any] | None:
-        async with self._lock:
-            return await asyncio.to_thread(self._claim_sync)
+        return await self._run(self._claim_sync, str(uuid4()))
+
+    def _release_sync(self, lease_id):
+        self._open().execute("""UPDATE capture_batches SET state='queued', attempts=MAX(0, attempts-1),
+            available_at=?, lease_id=NULL, lease_until=NULL WHERE state='running' AND lease_id=?""",
+            (time.time(), lease_id))
+
+    @asynccontextmanager
+    async def claimed_job(self):
+        # Reserve the ID before crossing the thread boundary: shutdown can race the claim itself.
+        lease_id = str(uuid4())
+        try:
+            yield await self._run(self._claim_sync, lease_id)
+        except asyncio.CancelledError:
+            await self._run(self._release_sync, lease_id)
+            raise
 
     def _list_notes_sync(self, batch_id, revision):
         return [dict(row) for row in self._open().execute(
             "SELECT * FROM capture_notes WHERE batch_id=? AND revision=? ORDER BY note_key", (str(batch_id), revision))]
 
     async def list_notes(self, batch_id, revision=""):
-        async with self._lock:
-            return await asyncio.to_thread(self._list_notes_sync, batch_id, revision)
+        return await self._run(self._list_notes_sync, batch_id, revision)
 
     def _save_plan_sync(self, job, groups):
         conn = self._open()
@@ -227,8 +246,7 @@ class SQLiteJobStore:
             raise
 
     async def save_plan(self, job, groups):
-        async with self._lock:
-            return await asyncio.to_thread(self._save_plan_sync, job, groups)
+        return await self._run(self._save_plan_sync, job, groups)
 
     def _save_note_sync(self, job, note_id, title, path, tags, warning, document):
         result = self._open().execute("""UPDATE capture_notes
@@ -240,8 +258,7 @@ class SQLiteJobStore:
         return result.rowcount == 1
 
     async def save_note(self, job, note_id, *, title, path, tags, warning, document=None):
-        async with self._lock:
-            return await asyncio.to_thread(self._save_note_sync, job, note_id, title, path, tags, warning, document)
+        return await self._run(self._save_note_sync, job, note_id, title, path, tags, warning, document)
 
     def _finish_sync(self, job: dict[str, Any], document: str | None,
                      warning: str | None, error: str | None, retry: bool,
@@ -267,9 +284,8 @@ class SQLiteJobStore:
                      retry: bool = True, title: str | None = None,
                      path: str | None = None, tags: Sequence[str] | None = None,
                      group_count: int = 1, group_reason: str | None = None) -> None:
-        async with self._lock:
-            await asyncio.to_thread(self._finish_sync, job, document, warning, error, retry,
-                                    title, path, tags, group_count, group_reason)
+        await self._run(self._finish_sync, job, document, warning, error, retry,
+                        title, path, tags, group_count, group_reason)
 
     def _notice_sync(self) -> dict[str, Any] | None:
         conn = self._open()
@@ -288,23 +304,21 @@ class SQLiteJobStore:
                 "group_count": row["group_count"], "group_reason": row["group_reason"]}
 
     async def claim_notice(self) -> dict[str, Any] | None:
-        async with self._lock:
-            return await asyncio.to_thread(self._notice_sync)
+        return await self._run(self._notice_sync)
 
     def _mark_notified_sync(self, job_id: str) -> None:
-        self._open().execute("UPDATE capture_batches SET notified_at=? WHERE id=?", (time.time(), job_id))
+        self._open().execute("UPDATE capture_batches SET notified_at=? WHERE id=? AND notify_after IS NOT NULL",
+                             (time.time(), job_id))
 
     async def mark_notified(self, job_id: str) -> None:
-        async with self._lock:
-            await asyncio.to_thread(self._mark_notified_sync, job_id)
+        await self._run(self._mark_notified_sync, job_id)
 
     def _get_sync(self, job_id: str) -> dict[str, Any] | None:
         row = self._open().execute("SELECT * FROM capture_batches WHERE id=?", (str(job_id),)).fetchone()
         return self._row(row) if row else None
 
     async def get(self, job_id: str) -> dict[str, Any] | None:
-        async with self._lock:
-            return await asyncio.to_thread(self._get_sync, job_id)
+        return await self._run(self._get_sync, job_id)
 
     def _recent_sync(self, limit: int, state: str | None) -> list[dict[str, Any]]:
         rows = self._open().execute("""SELECT id,state,attempts,document_id,document_title,document_path,
@@ -314,17 +328,24 @@ class SQLiteJobStore:
 
     async def list_recent(self, limit: int = 20, state: str | None = None) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 100))
-        async with self._lock:
-            return await asyncio.to_thread(self._recent_sync, limit, state)
+        return await self._run(self._recent_sync, limit, state)
+
+    def _history_sync(self, query):
+        conn = self._open()
+        return history_response(query, {name: conn.execute(sql, params).fetchall()
+                                        for name, sql, params in history_queries(query, postgres=False)})
+
+    async def history(self, query):
+        return await self._run(self._history_sync, query)
 
     def _retry_failed_sync(self, batch_id):
         return self._open().execute("""UPDATE capture_batches SET state='queued',attempts=0,
-            available_at=?,error=NULL,lease_id=NULL,lease_until=NULL,notify_after=NULL
+            available_at=?,error=NULL,lease_id=NULL,lease_until=NULL,
+            notify_after=NULL,notified_at=NULL,notify_attempts=0
             WHERE id=? AND state='failed' AND control_command IS NULL""", (time.time(), str(batch_id))).rowcount == 1
 
     async def retry_failed(self, batch_id):
-        async with self._lock:
-            updated = await asyncio.to_thread(self._retry_failed_sync, batch_id)
+        updated = await self._run(self._retry_failed_sync, batch_id)
         if updated:
             await self.wakeup.wake()
         return updated
@@ -339,8 +360,7 @@ class SQLiteJobStore:
             RETURNING id,state""", (path, note_index, now, str(job_id), reply_to)).fetchone()
 
     async def move(self, job_id, path, note_index, reply_to):
-        async with self._lock:
-            row = await asyncio.to_thread(self._move_sync, job_id, path, note_index, reply_to)
+        row = await self._run(self._move_sync, job_id, path, note_index, reply_to)
         if row:
             await self.wakeup.wake()
         return dict(row) if row else None
@@ -358,8 +378,7 @@ class SQLiteJobStore:
                                     now - REGROUP_WINDOW_SECONDS)).fetchone()
 
     async def regroup(self, job_id, command, reply_to):
-        async with self._lock:
-            row = await asyncio.to_thread(self._regroup_sync, job_id, command, reply_to)
+        row = await self._run(self._regroup_sync, job_id, command, reply_to)
         if row:
             await self.wakeup.wake()
         return dict(row) if row else None
@@ -392,8 +411,7 @@ class SQLiteJobStore:
             raise
 
     async def finish_move(self, job, *, document=None, error=None, retry=True):
-        async with self._lock:
-            await asyncio.to_thread(self._finish_move_sync, job, document, error, retry)
+        await self._run(self._finish_move_sync, job, document, error, retry)
 
     def _finish_regroup_sync(self, job, document, warning, error, retry):
         now = time.time()
@@ -415,8 +433,7 @@ class SQLiteJobStore:
              job["id"], job["lease_id"], now))
 
     async def finish_regroup(self, job, *, document=None, warning=None, error=None, retry=True):
-        async with self._lock:
-            await asyncio.to_thread(self._finish_regroup_sync, job, document, warning, error, retry)
+        await self._run(self._finish_regroup_sync, job, document, warning, error, retry)
 
 
 SQLiteStore = SQLiteJobStore

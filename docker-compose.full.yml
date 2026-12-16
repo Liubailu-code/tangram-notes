@@ -88,6 +88,14 @@ services:
       NOTE_SINK: ${NOTE_SINK:-siyuan}
       ASSET_TTL_SECONDS: ${ASSET_TTL_SECONDS:-172800}
       ASTRBOT_CALLBACK_URL: ${ASTRBOT_CALLBACK_URL:-http://astrbot:8129/note-capture/result}
+      # Surface configuration status without giving the API worker credentials.
+      ASTRBOT_ENABLED: ${ASTRBOT_ENABLED:-0}
+      ASTRBOT_CALLBACK_CONFIGURED: ${ASTRBOT_CALLBACK_TOKEN:+1}
+      AI_MODEL: ${AI_MODEL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      MEDIA_ENABLED: ${MEDIA_ENABLED:-0}
+      ASR_MODE: ${ASR_MODE:-cloud}
+      ASR_CONFIGURED: "${ASR_BASE_URL:+1}${ASR_API_KEY:+1}${ASR_MODEL:+1}"
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_started}

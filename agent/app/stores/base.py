@@ -23,14 +23,17 @@ _ASSET_FILE = re.compile(r"([0-9a-f]{64})\.bin")
 _TEMP_FILE = re.compile(r"\.[0-9a-f]{64}\.bin\.[0-9a-f]{32}\.tmp")
 
 
-async def run_asset_sweep(operation, *args, **kwargs):
-    # A cancelled worker must not release its write lock while files are being removed.
+async def run_locked_thread(operation, *args, **kwargs):
+    """Keep the caller's lock until the blocking transaction or sweep has finished."""
     task = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
         await asyncio.gather(task, return_exceptions=True)
         raise
+
+
+run_asset_sweep = run_locked_thread
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,21 @@ class AssetSpool:
             return path.read_bytes()
         except FileNotFoundError:
             return None
+
+    async def load_assets(self, job: dict, image_refs: list[str]) -> None:
+        """Resolve a claimed job without letting a single bad file stop the queue."""
+        if not isinstance(image_refs, list):
+            job["asset_error"] = "invalid_asset_reference"
+            return
+        try:
+            job["images"] = (await asyncio.to_thread(lambda: [self.get(ref) for ref in image_refs])
+                             if image_refs else [])
+            if job.get("audio_ref"):
+                job["audio"] = await asyncio.to_thread(self.get, job["audio_ref"])
+        except (TypeError, ValueError):
+            job["asset_error"] = "invalid_asset_reference"
+        except (OSError, RuntimeError):
+            job["asset_error"] = "asset_read_error"
 
     def reconcile(self, protected: set[str], catalog: dict[str, tuple[str, int]],
                   *, now: float | None = None) -> AssetSweep:

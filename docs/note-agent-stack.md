@@ -1,11 +1,15 @@
 # Note Agent 部署与联调
 
-部署入口有两条路线：默认 `docker compose up -d` 启动 Lite，使用 SQLite 和本地
-Markdown Vault。首次使用见 [Lite 快速上手](../README.md#lite个人快速上手)。
+首次部署 [Docker Lite](../README.md#方式二docker-lite轻量容器) 时，先执行 `bash scripts/setup.sh lite`，
+再运行 `docker compose up -d`。Lite 使用 SQLite 和本地 Markdown 笔记库。也可以选择
+[免 Docker 本机运行](../README.md#方式一本机直接运行免-docker推荐)。
 
 本手册主要介绍 Full：用 `docker compose -f deploy/compose.full.yml` 运行隔离的
 PostgreSQL、Redis 和思源栈。以下命令从仓库根目录执行。已有 Full 部署升级时，同样使用此入口；
 默认项目名仍是 `note-agent-stack`，数据目录和命名卷不变。
+
+两种容器部署都用宿主机 `.env` 中的 `INTERNAL_API_TOKEN` 解锁控制台，配置只读。
+修改宿主机 `.env` 后，请重新执行对应的 Compose 启动命令，以便服务加载新配置。
 
 Lite 也可连接已有思源：在 `.env` 设置 `NOTE_SINK=siyuan`、可从容器访问的
 `SIYUAN_BASE_URL`、`SIYUAN_API_TOKEN` 与 `SIYUAN_DEFAULT_NOTEBOOK_ID`，
@@ -27,10 +31,12 @@ Lite 也可连接已有思源：在 `.env` 设置 `NOTE_SINK=siyuan`、可从容
 ## 首次启动
 
 1. 在 Linux 主机安装 Docker Engine 28+ 与 Compose v2.20.0 或更新版本。普通收录可只启动核心栈；若开启全部可选服务，尤其 CPU 转写，预留额外内存和磁盘。
-2. 在仓库根目录运行 `bash scripts/setup.sh full` 初始化配置（Windows：`pwsh -File scripts/setup.ps1 -Route full`）。配置项见 [Full 模板](../.env.full.example)。本机模式的 `.env.example` 只服务于 SQLite 和 Markdown 路线。Linux 上将 `.env` 权限设为 `0600`，并设置 `PUID` / `PGID` 为运行数据目录的用户和组。密钥不要复用或提交。
+2. 在仓库根目录运行 `bash scripts/setup.sh full`（Windows 使用 `pwsh -File scripts/setup.ps1 -Route full`）。脚本会打印下一步的启动命令，需手动执行。如果已有本机或 Lite 的 `.env`，请对照 [Full 模板](../.env.full.example) 核对笔记后端和服务地址。Linux 上将 `.env` 权限设为 `0600`，并设置 `PUID` / `PGID` 为运行数据目录的用户和组。密钥不要复用或提交。
 3. 初始化脚本会创建数据目录。Linux 上，脚本按 `PUID:PGID` 设置思源与 NapCat 的挂载目录属主，不会递归改写已有数据；若没有权限，会提示需要执行的命令。PostgreSQL 和 Redis 按各自镜像的入口脚本管理目录权限。
-4. 运行 `docker compose -f deploy/compose.full.yml config --quiet`，再运行 `docker compose -f deploy/compose.full.yml up -d postgres redis siyuan local-ingress`。通过 `ssh -L 6806:127.0.0.1:6806 user@server` 访问思源，输入锁屏密码，创建并打开独立收件箱笔记本。在「设置 → 关于」取得 API Token，调用 `POST /api/notebook/lsNotebooks`（请求头 `Authorization: Token …`），回填 `SIYUAN_API_TOKEN` 和 `SIYUAN_DEFAULT_NOTEBOOK_ID`。
-5. 运行 `docker compose -f deploy/compose.full.yml up -d --build agent-api agent-worker`，再查看 `docker compose -f deploy/compose.full.yml ps` 与 `docker compose -f deploy/compose.full.yml logs agent-api agent-worker`。需要视频处理时，将 `MEDIA_ENABLED=1` 并运行 `docker compose -f deploy/compose.full.yml --profile media up -d --build agent-worker media`。
+4. 若使用 [外部思源或 Markdown](#full-笔记后端)，请按对应说明启动。默认的内置思源需先运行 `docker compose -f deploy/compose.full.yml up -d postgres redis siyuan local-ingress`。通过 `ssh -L 6806:127.0.0.1:6806 user@server` 转发端口，打开 [思源](http://127.0.0.1:6806/)，输入 `SIYUAN_ACCESS_AUTH_CODE`，创建并打开独立收件箱笔记本。在「设置 → 关于」取得 API Token，调用 `POST /api/notebook/lsNotebooks`（请求头 `Authorization: Token …`），回填 `SIYUAN_API_TOKEN` 和 `SIYUAN_DEFAULT_NOTEBOOK_ID`。
+5. 内置思源配置完成后，再次运行 `bash scripts/setup.sh full`，按提示执行 `docker compose -f deploy/compose.full.yml up -d --build local-ingress agent-worker siyuan`。这会同时启动 Worker 依赖的 API。查看 `docker compose -f deploy/compose.full.yml ps` 与 `docker compose -f deploy/compose.full.yml logs agent-api agent-worker` 核对状态。
+
+需要视频处理时，设置 `MEDIA_ENABLED=1` 并运行 `docker compose -f deploy/compose.full.yml --profile media up -d --build agent-api agent-worker media`。修改 AI、语音或回执配置后也请同时更新 API 和 Worker。控制台从 API 读取配置状态，Worker 持有实际服务密钥。
 
 首次转写会下载 Whisper 模型，缓存在命名卷 `media_models`；默认 CPU INT8 small。视频目前支持 B 站公开单视频及 `b23.tv` 分享链接，有字幕时优先用字幕，否则转写音轨。时长未知、直播或超过上限时不下载；不可获取时只保存链接并标注。暂不处理视频关键帧、付费视频或私有链接。开启 LLM/VLM 后，相关文本或截图会发送到配置的 HTTPS 供应商；全部留空仍能保存内容。
 
@@ -50,8 +56,8 @@ docker compose -f deploy/compose.full.yml up -d --build local-ingress agent-work
 
 ## IM 与 HTTPS
 
-- 飞书或企业微信：执行 `docker compose -f deploy/compose.full.yml --profile im up -d astrbot`，通过 SSH 转发 6185 登录并改密。在 AstrBot 添加飞书长连接或企微自建应用，启用自带的收录插件。将允许收录的账号配置为 `适配器实例ID:平台发送者ID` 的逗号分隔列表，同时设置独立的 `GATEWAY_API_TOKEN` 和 `ASTRBOT_CALLBACK_TOKEN`，再执行 `docker compose -f deploy/compose.full.yml --profile im up -d astrbot agent-api agent-worker` 应用修改。只收录白名单私聊中的截图、B 站链接和 `收录 内容`；不会主动抓取消息里的图片 URL，只接受已由 AstrBot 保存到临时目录的附件。
-- 若未预填白名单，插件启动日志会输出一次性六位配对码；私聊发送 `/bind <配对码>` 后即可启用直收。每次成功收录后可用 `/status` 查看标题和目录，`/move 目录` 发起原位移动。
+- 飞书或企业微信：执行 `docker compose -f deploy/compose.full.yml --profile im up -d astrbot`，通过 SSH 转发 6185 登录并改密。在 AstrBot 添加飞书长连接或企微自建应用，启用自带的收录插件。将允许收录的账号配置为 `适配器实例ID:平台发送者ID` 的逗号分隔列表，同时设置独立的 `GATEWAY_API_TOKEN` 和 `ASTRBOT_CALLBACK_TOKEN`，再执行 `docker compose -f deploy/compose.full.yml --profile im up -d astrbot agent-api agent-worker` 应用修改。默认直接收录白名单私聊中的文字、截图、B 站链接和语音。若设置 `ASTRBOT_DIRECT_CAPTURE=0`，普通文字需使用 `收录 内容`，截图、语音和 B 站链接仍可直接发送。插件只读取 AstrBot 已保存到临时目录的附件。
+- 若未预填白名单，插件启动日志会输出一次性六位配对码；私聊发送 `/bind <配对码>` 后即可启用直收。发送 `/status` 可查看本会话最近一次收录的状态和目录。多图批次可用 `/split` 或 `/merge` 纠正分组。移动一篇用 `/move /目录`，多篇时需带上序号，如 `/move 2 /目录`。
 - QQ（可选）：蓝图中的 `mlikiowa/napcat-docker` 目前无法从 [Docker Hub](https://hub.docker.com/r/mlikiowa/napcat-docker) 拉取。本栈不自动使用第三方镜像；先取得并审查兼容的 NapCat 镜像，预拉取后用 `NAPCAT_IMAGE` 指定固定版本或摘要，也可将审查过的本地构建标记为 `note-agent-napcat:local`。再运行 `docker compose -f deploy/compose.full.yml --profile im --profile qq up -d astrbot napcat`。通过 SSH 转发 6099 查阅 NapCat WebUI 并扫码。AstrBot 设置 OneBot v11 反向 WS 的 6199 端口，在 NapCat 指向 `ws://astrbot:6199/ws` 并使用一致的随机连接 Token。不要对公网代理 6099 或 6199。
 - 手机快捷指令：可按 [Nginx 样例](../deploy/nginx/note-agent.conf.example) 仅发布 HTTPS 的 `POST /api/v1/ingest`，并限制来源速率、请求体和连接时间；管理台默认走 SSH/VPN。企微启用 [AstrBot 统一 Webhook](https://docs.astrbot.app/en/use/unified-webhook.html)，只将平台生成的回调路径转发到 6185，不代理 AstrBot 管理台或插件回执端口。
 
@@ -78,4 +84,6 @@ Full 使用 `pg_dump` 备份任务库。Lite 在停止服务后备份 SQLite 文
 
 ### 素材清理
 
-Lite 与 Full 的 Worker 定期核对素材目录和数据库索引。未被保护的文件按 `ASSET_TTL_SECONDS` 过期，默认 48 小时；排队中、运行中以及仍在 48 小时拆合窗口内的多图任务所需素材会保留。清理不会删除笔记或任务记录；过期后重试旧任务可能因原始附件已不存在而失败。
+Lite 与 Full 的 Worker 定期核对素材目录和数据库索引。未被保护的文件按 `ASSET_TTL_SECONDS` 过期，默认 48 小时。排队中、运行中以及仍在 48 小时拆合窗口内的多图任务所需素材会保留。清理不会删除笔记或任务记录。
+
+失败任务缺少原始附件时，请从同一入口重新提交相同文本、链接和原始附件，保持顺序及回执目标一致。确认返回原任务 ID 后，在控制台手动重试。已归档的任务不会因此重复写入。多图分组、历史版本和备份范围见[架构与数据流](architecture.md)。

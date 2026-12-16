@@ -7,6 +7,7 @@ from uuid import UUID, uuid5
 from ..extractors.image_vlm import preextract
 from ..processing import ProcessingError, process
 from .models import CaptureBatch, GroupPlan, RawCaptureItem
+from .organizer import capture_title
 from .revisions import note_key, output_revision
 from .splitter import explicitly_grouped, infer_groups, plan_groups
 
@@ -16,6 +17,8 @@ def build_plan(batch: CaptureBatch) -> GroupPlan:
 
 
 async def process_capture(job, client, notes, llm, vlm, media_enabled, store):
+    if error := job.get("asset_error"):
+        raise ProcessingError(error, retry=error == "asset_read_error")
     images = job["images"]
     revision = output_revision(job)
     mode = job.get("control_command") if revision else None
@@ -65,15 +68,16 @@ async def process_capture(job, client, notes, llm, vlm, media_enabled, store):
                      "warning": group["warning"], "note_path": group["path"], "note_title": group["title"],
                      "note_tags": tuple(fields["tags"]), "note_prepared": group["path"] is not None}
             if revision:
-                marker = f"Manual {mode} ({index}/{len(groups)})"
-                child["revision_label"] = marker
+                marker = f"第 {index} 篇" if mode == "split" else "合并版"
+                child["revision_label"] = f"拆分后的{marker}，共 {len(groups)} 篇" if mode == "split" else marker
                 if not child["note_prepared"]:
-                    child["note_title"] = f"Capture {job['created_at']:%Y-%m-%d %H%M} - {marker}"
+                    child["note_title"] = f"{capture_title(job)} - {marker}"
             if previews is not None:
                 child["image_descriptions"] = ["\n".join(previews[i].values()) for i in indexes]
 
             async def checkpoint(note, warning, *, note_id=group["id"]):
-                if not await store.save_note(job, note_id, title=note.get("note_title"),
+                note["note_title"] = note.get("note_title") or capture_title(note)
+                if not await store.save_note(job, note_id, title=note["note_title"],
                                              path=note.get("note_path") or "Inbox", tags=note.get("note_tags", ()),
                                              warning=warning):
                     raise ProcessingError("stale_batch_lease")
@@ -119,7 +123,7 @@ async def apply_move(job, notes, list_notes, finish):
             moved = await notes.move_note(capture_id, document, job["control_path"])
     except ProcessingError as error:
         await finish(job, error=str(error), retry=error.retry)
-    except (OSError, TimeoutError):
+    except Exception:
         await finish(job, error="move_unavailable")
     else:
         await finish(job, document=moved)

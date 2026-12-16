@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import os
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
 
 import httpx
 
-_LOCAL_HTTP_HOSTS = {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
+from ..local_config import validate_ai_base_url
 
 
 @dataclass(frozen=True)
@@ -23,26 +23,13 @@ class ModelConfig:
         return bool(self.base_url and self.api_key and self.model)
 
 
-def model_config(prefix: str = "MODEL") -> ModelConfig:
+def model_config(prefix: str = "MODEL", *, env: Mapping[str, str] | None = None) -> ModelConfig:
     # A single AI_* profile is the default. LLM_*/VLM_* remain explicit
     # per-capability overrides for deployments that need separate models.
-    fallback = {
-        "base_url": os.getenv("AI_BASE_URL", ""),
-        "api_key": os.getenv("AI_API_KEY", ""),
-        "model": os.getenv("AI_MODEL", ""),
-    }
-    legacy = {"base_url": os.getenv(f"{prefix}_BASE_URL", ""),
-              "api_key": os.getenv(f"{prefix}_API_KEY", ""),
-              "model": os.getenv(f"{prefix}_MODEL", "")}
-    values = ModelConfig(*(legacy[key] or fallback[key] for key in ("base_url", "api_key", "model")))
-    if values.base_url:
-        parts = urlsplit(values.base_url)
-        if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None
-                or parts.password is not None or parts.query or parts.fragment or parts.port == 0
-                or "\\" in values.base_url or any(ord(char) <= 32 for char in values.base_url)):
-            raise ValueError(f"invalid {prefix} base URL")
-        if parts.scheme == "http" and parts.hostname.lower() not in _LOCAL_HTTP_HOSTS:
-            raise ValueError(f"invalid {prefix} base URL: HTTPS is required outside loopback")
+    source = os.environ if env is None else env
+    values = ModelConfig(*(source.get(f"{prefix}_{key}") or source.get(f"AI_{key}", "")
+                           for key in ("BASE_URL", "API_KEY", "MODEL")))
+    validate_ai_base_url(values.base_url, prefix)
     return values
 
 
